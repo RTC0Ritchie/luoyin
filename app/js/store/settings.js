@@ -1,0 +1,56 @@
+const KEY = 'luoyin.settings';
+
+export function defaultSettings() {
+  return {
+    v: 1,
+    output: 'speaker',
+    audioOffsetMs: { speaker: 30, bluetooth: 180 },
+    calibrated: { speaker: false, bluetooth: false },
+    calibPromptShown: { speaker: false, bluetooth: false },
+    visualOffsetMs: 0,
+    hitSound: null,
+    showEarlyLate: true,
+  };
+}
+
+export function clampStep(value, delta, min, max) {
+  return Math.min(max, Math.max(min, value + delta));
+}
+
+export function loadSettings(storage) {
+  const settings = defaultSettings();
+  let saved;
+  try {
+    saved = JSON.parse(storage.getItem(KEY));
+  } catch {
+    return settings;
+  }
+  if (!saved || typeof saved !== 'object') return settings;
+  if (saved.output === 'speaker' || saved.output === 'bluetooth') settings.output = saved.output;
+  for (const output of ['speaker', 'bluetooth']) {
+    const ms = saved.audioOffsetMs?.[output];
+    if (Number.isFinite(ms)) settings.audioOffsetMs[output] = clampStep(ms, 0, -100, 500);
+    for (const key of ['calibrated', 'calibPromptShown']) {
+      const value = saved[key]?.[output];
+      if (typeof value === 'boolean') settings[key][output] = value;
+    }
+  }
+  if (Number.isFinite(saved.visualOffsetMs)) {
+    settings.visualOffsetMs = clampStep(saved.visualOffsetMs, 0, -100, 100);
+  }
+  if (typeof saved.hitSound === 'boolean') settings.hitSound = saved.hitSound;
+  if (typeof saved.showEarlyLate === 'boolean') settings.showEarlyLate = saved.showEarlyLate;
+  return settings;
+}
+
+export function saveSettings(storage, settings) {
+  storage.setItem(KEY, JSON.stringify(settings));
+}
+
+export function effectiveHitSound(settings) {
+  return settings.hitSound ?? (settings.output === 'speaker');
+}
+
+export function currentAudioOffset(settings) {
+  return settings.audioOffsetMs[settings.output];
+}
