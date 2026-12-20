@@ -21,18 +21,42 @@ from chartgen.validate import validate_chart
 
 
 def synthesize(path, bpm):
+    synthesize_pulses(path, np.arange(0.500, 60, 60 / bpm), 60)
+
+
+def synthesize_pulses(path, times, duration):
     sr = SAMPLE_RATE
     rng = np.random.default_rng(20261220)
-    mono = rng.normal(0, 0.001, sr * 60).astype("float32")
+    mono = rng.normal(0, 0.001, sr * duration).astype("float32")
     tone = 0.35 * np.sin(2 * np.pi * 100 * np.arange(round(sr * 0.040)) / sr)
     fade = len(tone) // 5
     window = np.hanning(2 * fade)
     tone[:fade] *= window[:fade]
     tone[-fade:] *= window[fade:]
-    for i, t in enumerate(np.arange(0.500, 60, 60 / bpm)):
+    for i, t in enumerate(times):
         start = round(t * sr)
         n = min(len(tone), len(mono) - start)
         mono[start:start + n] += tone[:n] * (2 if i % 4 == 0 else 1)
+    sf.write(path, mono, sr, subtype="PCM_16")
+
+
+def synthesize_delayed_attack(path):
+    sr = SAMPLE_RATE
+    mono = np.zeros(200 * sr, dtype="float32")
+    beats = np.arange(0.322, 200, 0.600)
+
+    def add_tones(times, frequency, duration, amplitude, attack, release):
+        tone = amplitude * np.sin(2 * np.pi * frequency * np.arange(round(sr * duration)) / sr)
+        a, b = round(sr * attack), round(sr * release)
+        tone[:a] *= np.linspace(0, 1, a)
+        tone[-b:] *= np.linspace(1, 0, b)
+        for t in times:
+            start = round(t * sr)
+            mono[start:start + len(tone)] += tone
+
+    add_tones(beats, 80, 0.040, 0.05, 0.002, 0.005)
+    add_tones(np.arange(0.322, 200, 0.300), 6000, 0.010, 0.02, 0.002, 0.005)
+    add_tones(beats + 0.050, 440, 0.200, 0.90, 0.030, 0.030)
     sf.write(path, mono, sr, subtype="PCM_16")
 
 
@@ -73,6 +97,25 @@ class GenerationTests(unittest.TestCase):
         synthesize(source, 93.7)
         _, mono = decode(source)
         self.assertAlmostEqual(track_beats(mono).bpm, 93.7, delta=0.05)
+
+    def test_delayed_attack_constant_tempo(self):
+        source = self.root / "delayed_attack.wav"
+        synthesize_delayed_attack(source)
+        _, mono = decode(source)
+        rhythm = track_beats(mono)
+        self.assertAlmostEqual(rhythm.bpm, 100.00, delta=0.005)
+        self.assertEqual(rhythm.mode, "constant")
+        self.assertLessEqual(abs(rhythm.beats[0] % 0.600 - 0.322), 0.004)
+
+    def test_continuous_tempo_change(self):
+        source = self.root / "tempo_change.wav"
+        times = np.r_[np.arange(0, 100, 60 / 120), np.arange(100, 200, 60 / 121)]
+        synthesize_pulses(source, times, 200)
+        _, mono = decode(source)
+        rhythm = track_beats(mono)
+        self.assertEqual(rhythm.mode, "piecewise")
+        errors = np.min(abs(rhythm.beats[:, None] - times), axis=1)
+        self.assertGreaterEqual(np.mean(errors <= 0.015), 0.90)
 
     def test_charts_on_grid(self):
         counts = []

@@ -33,11 +33,14 @@ luoyin/
       index.js  audio.js  clock.js  input.js  render.js  session.js  calibrate.js
     js/ui/               节点 N4：各个界面
     js/store/            节点 N4：IndexedDB 与设置
+    js/version.js        节点 N4：版本号
     dev/                 开发用自测页面（可部署，但主程序不引用）
   chartgen/              节点 N2：谱面生成工具（Python 包）
+  tools/                 节点 N4：生成图标等的一次性脚本（Node，无依赖）
   tests/
     core/                N1 的 node 测试
     game/                N3 的纯逻辑 node 测试
+    ui/                  N4 的纯逻辑 node 测试
     fixtures/            测试用的小谱面、小歌曲包（只允许合成音频，文件须小于 300 KB）
 ```
 
@@ -422,7 +425,7 @@ mountCalibration(container, {
 
 界面清单（全部横屏；竖屏时显示全屏提示"请把 iPad 横过来"）：
 
-1. **歌曲列表**（首页）。标题"落音"。列出已导入的歌曲：歌名、作者、时长、BPM、三个难度各自的最高评级。按钮"导入歌曲包"、齿轮图标进入设置。没有歌曲时显示引导文字："还没有歌曲。点「导入歌曲包」，从"文件"里选择 .luoyin 文件。"
+1. **歌曲列表**（首页）。标题"落音"。列表区域可上下滚动（该区域单独设 `touch-action: pan-y`）。列出已导入的歌曲：歌名、作者、时长、BPM、三个难度各自的最高评级。按钮"导入歌曲包"、齿轮图标进入设置。没有歌曲时显示引导文字："还没有歌曲。点「导入歌曲包」，从"文件"里选择 .luoyin 文件。"
 2. **导入**。用 `<input type="file">`（不设置 `accept`，避免 iPadOS 把未知扩展名置灰）。读取文件 → `parsePack` → 三张谱面都通过 `validateChart` → 写入 IndexedDB。显示进度和结果；失败时显示中文错误原因。
 3. **歌曲详情**。歌名、作者、时长、BPM；三个难度按钮（显示"简单 / 适中 / 困难"、`level`、音符数、最高分和最高评级）；"本曲偏移"调节（−100 到 +100 ms，步长 5，默认 0）；"删除这首歌"（需二次确认）。点难度按钮后：`unlockAudio()` → 读取音频 → `decodeAudio` → `mountGame`。
 4. **对局**。由 `mountGame` 提供。
@@ -442,7 +445,7 @@ mountCalibration(container, {
 | 仓库 | 主键 | 内容 |
 |---|---|---|
 | `songs` | `songId` | `{songId, manifest, charts: {easy, normal, hard}, songOffsetMs, importedAt}` |
-| `audio` | `songId` | `{songId, wav: Blob}` |
+| `audio` | `songId` | `{songId, wav: ArrayBuffer}`（存 ArrayBuffer 而不是 Blob，避开部分 WebKit 版本在 IndexedDB 里存 Blob 的缺陷） |
 | `scores` | 自增 | `{songId, difficulty, result, playedAt}`，并建索引 `bySong`（`[songId, difficulty]`） |
 
 设置存在 `localStorage` 的键 `luoyin.settings` 里（一个 JSON 对象）。启动时调用一次 `navigator.storage.persist()`（若存在）。

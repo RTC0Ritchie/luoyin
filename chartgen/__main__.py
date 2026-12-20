@@ -44,9 +44,13 @@ def _debug(directory, mono, rhythm, charts, heads):
     directory.mkdir(parents=True, exist_ok=True)
     peaks, _ = signal.find_peaks(rhythm.fine)
     report = {
-        "bpm": rhythm.bpm,
-        "firstBeatSec": round(float(rhythm.beats[0]), 3),
+        "bpm": round(rhythm.bpm, 2),
+        "firstBeatSec": round(rhythm.first_beat, 3),
         "beatMode": rhythm.mode,
+        "reliableWindows": rhythm.reliable_windows,
+        "totalWindows": rhythm.total_windows,
+        "residualMedianMs": rhythm.residual_median_ms,
+        "residualP90Ms": rhythm.residual_p90_ms,
         "charts": {
             d: _statistics(charts[d]["notes"], heads[d], peaks) for d in DIFFICULTIES
         },
@@ -85,8 +89,8 @@ def generate(source, title, artist, out, seed="20261220", debug_dir=None):
         errors = validate_chart(charts[d])
         if errors:
             raise ValueError(f"{d} 谱面自检失败，" + "；".join(errors))
-    manifest = make_manifest(wav, title, artist, len(mono) / SAMPLE_RATE, rhythm.bpm,
-                             float(rhythm.beats[0]), seed, charts)
+    manifest = make_manifest(wav, title, artist, len(mono) / SAMPLE_RATE,
+                             round(rhythm.bpm, 2), rhythm.first_beat, seed, charts)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     write_pack(out, manifest, wav, charts)
     if debug_dir is not None:
