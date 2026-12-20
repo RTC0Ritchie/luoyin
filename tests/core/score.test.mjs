@@ -23,10 +23,12 @@ test('三档头命中和节拍点的基础分、能量，结束事件不再计�
     assert.deepEqual(score.apply(event), {
       scoreDelta: delta, combo, multiplier: 1, feverActive: false,
       feverStarted: false, feverEnded: false, feverGauge: gauge,
+      shielded: false, shieldLeft: 0,
     });
   }
   assert.deepEqual(score.snapshot(), {
     score: 700, combo: 4, maxCombo: 4, feverActive: false, feverGauge: 11, feverRemainingSec: 0,
+    shieldLeft: 0,
   });
 });
 
@@ -55,9 +57,11 @@ test('第 50 个绝佳触发共鸣并当次翻倍，20 秒内不再积累能量'
   assert.deepEqual(score.apply(head('gold', 50)), {
     scoreDelta: 900, combo: 50, multiplier: 1.5, feverActive: true,
     feverStarted: true, feverEnded: false, feverGauge: 0,
+    shielded: false, shieldLeft: 0,
   });
   assert.deepEqual(score.snapshot(), {
     score: 17100, combo: 50, maxCombo: 50, feverActive: true, feverGauge: 0, feverRemainingSec: 20,
+    shieldLeft: 0,
   });
   assert.equal(score.apply(beat(true, 50.5)).scoreDelta, 300);
   assert.equal(score.apply(head('perfect', 51, -60)).scoreDelta, 600);
@@ -93,6 +97,7 @@ for (const [name, event] of [['头错过', head('miss', 51)], ['节拍点失败'
     assert.deepEqual(score.apply(event), {
       scoreDelta: 0, combo: 0, multiplier: 1, feverActive: false,
       feverStarted: false, feverEnded: true, feverGauge: 0,
+      shielded: false, shieldLeft: 0,
     });
     assert.equal(score.snapshot().feverRemainingSec, 0);
     assert.equal(score.result().maxCombo, 50);
@@ -141,7 +146,7 @@ test('结算只对命中的头计算带符号均值、总体标准差和早晚�
   assert.deepEqual(summary, {
     score: 1000, rating: 'D', fullCombo: false, maxCombo: 5, noteCount: 5,
     counts: { gold: 2, perfect: 1, great: 1, miss: 2 }, tickOk: 1,
-    feverCount: 0, earlyCount: 2, lateCount: 1,
+    feverCount: 0, earlyCount: 2, lateCount: 1, shieldTotal: 0, shieldUsed: 0,
   });
 });
 
@@ -150,4 +155,72 @@ test('全错过时偏差统计为零', () => {
   score.apply(head('miss', 1));
   const { meanErrMs, stdErrMs, earlyCount, lateCount } = score.result();
   assert.deepEqual([meanErrMs, stdErrMs, earlyCount, lateCount], [0, 0, 0, 0]);
+});
+
+test('头错过和节拍点失败依次抵免，用完后恢复错过和断连', () => {
+  const score = createScore(4, 2);
+  assert.equal(score.snapshot().shieldLeft, 2);
+  for (const [event, expected] of [
+    [head('miss', 1), [true, 1, 1, 100]],
+    [beat(false, 2), [true, 0, 2, 100]],
+    [head('miss', 3), [false, 0, 0, 0]],
+  ]) {
+    const { shielded, shieldLeft, combo, scoreDelta } = score.apply(event);
+    assert.deepEqual([shielded, shieldLeft, combo, scoreDelta], expected);
+    assert.equal(score.snapshot().shieldLeft, shieldLeft);
+  }
+  assert.deepEqual(score.result(), {
+    score: 200, rating: 'D', fullCombo: false, maxCombo: 2, noteCount: 4,
+    counts: { gold: 0, perfect: 0, great: 2, miss: 1 }, tickOk: 0, feverCount: 0,
+    meanErrMs: 0, stdErrMs: 0, earlyCount: 0, lateCount: 0, shieldTotal: 2, shieldUsed: 2,
+  });
+});
+
+test('抵免计作不错，不参与偏差统计，零错过也不算全连', () => {
+  const score = createScore(2, 1);
+  score.apply(head('gold', 1, 10));
+  score.apply(head('miss', 2));
+  const result = score.result();
+  assert.deepEqual(result.counts, { gold: 1, perfect: 0, great: 1, miss: 0 });
+  assert.equal(result.meanErrMs, 10);
+  assert.equal(result.stdErrMs, 0);
+  assert.equal(result.lateCount, 1);
+  assert.equal(result.fullCombo, false);
+  assert.equal(result.shieldUsed, 1);
+});
+
+test('默认没有抵免，错过照常计数，两个绝佳仍可全连', () => {
+  const score = createScore(2);
+  assert.equal(score.apply(head('miss', 1)).shielded, false);
+  const result = score.result();
+  assert.equal(result.counts.miss, 1);
+  assert.equal(result.shieldTotal, 0);
+  assert.equal(result.shieldUsed, 0);
+  const perfectRun = createScore(2);
+  charge(perfectRun, 2);
+  assert.equal(perfectRun.result().fullCombo, true);
+});
+
+test('未共鸣时抵免增加 1 点能量', () => {
+  const score = createScore(1, 1);
+  assert.equal(score.apply(head('miss', 1)).feverGauge, 1);
+});
+
+test('未完成的 end 不消耗抵免', () => {
+  const score = createScore(1, 1);
+  const change = score.apply({ kind: 'end', noteId: 1, completed: false, time: 1 });
+  assert.equal(change.shielded, false);
+  assert.equal(change.shieldLeft, 1);
+});
+
+test('共鸣中抵免保留共鸣和连击，按不错翻倍得分', () => {
+  const score = createScore(51, 1);
+  charge(score, 50);
+  const change = score.apply(head('miss', 51));
+  assert.equal(change.shielded, true);
+  assert.equal(change.feverActive, true);
+  assert.equal(change.feverEnded, false);
+  assert.equal(change.feverGauge, 0);
+  assert.equal(change.combo, 51);
+  assert.equal(change.scoreDelta, 300);
 });

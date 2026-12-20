@@ -169,7 +169,7 @@ function runGame(song, difficulty, audioBuffer) {
     settings: {
       audioOffsetMs: currentAudioOffset(settings), songOffsetMs: song.songOffsetMs,
       visualOffsetMs: settings.visualOffsetMs, hitSound: effectiveHitSound(settings),
-      showEarlyLate: settings.showEarlyLate,
+      showEarlyLate: settings.showEarlyLate, missShield: settings.missShield,
     },
     onExit(reason, result) {
       clear();

@@ -20,11 +20,15 @@ export function mount(container, ctx) {
     el('span', '', deviationText(result.meanErrMs)),
     el('span', '', '偏差标准差 ' + Math.round(result.stdErrMs) + ' ms'),
   );
+  const statistics = group('statistics', stats, error);
+  if (result.shieldTotal > 0) {
+    statistics.append(el('p', 'shield-note', `失误抵免：用了 ${result.shieldUsed} / ${result.shieldTotal} 次`));
+  }
   const actions = group('actions',
     button('返回', () => ctx.showDetail(song.songId)),
     button('再来一次', () => ctx.play(song, difficulty), 'primary'),
   );
-  page.append(group('summary', grade, score), group('statistics', stats, error), actions);
+  page.append(group('summary', grade, score), statistics, actions);
   container.append(page);
   return { destroy: () => page.remove() };
 }

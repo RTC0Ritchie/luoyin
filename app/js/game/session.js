@@ -51,7 +51,7 @@ function createAutoplay(notes, mode, judge, accept, advance) {
 export function mountGame(container, { audioBuffer, chart, meta, settings, debug = {}, onExit }) {
   const prepared = prepareChart(chart);
   const judge = createJudge(prepared);
-  const score = createScore(prepared.notes.length);
+  const score = createScore(prepared.notes.length, settings.missShield);
   const audio = debug.fakeClock ? null : createAudio();
   const ctx = audio?.ctx;
   const clock = debug.fakeClock ? createFakeClockCore() : createClockCore();
@@ -89,8 +89,8 @@ export function mountGame(container, { audioBuffer, chart, meta, settings, debug
 
   function accept(events, at) {
     for (const event of events) {
-      score.apply(event);
-      view.effect(event, (at ?? event.time) + visualOffset);
+      const { shielded } = score.apply(event);
+      view.effect(event, (at ?? event.time) + visualOffset, shielded);
       if (event.kind === 'head' && event.result !== 'miss' && settings.hitSound) audio?.hit();
     }
   }

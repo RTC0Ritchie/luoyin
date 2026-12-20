@@ -1,6 +1,7 @@
 """python -m chartgen 的命令行入口及调试输出。"""
 
 import argparse
+import math
 from pathlib import Path
 import sys
 
@@ -13,6 +14,7 @@ from .beats import build_grid, track_beats
 from .decode import decode
 from .layout import layout
 from .pack import json_bytes, make_manifest, write_pack
+from .sections import bar_features, section_bounds, section_length, section_phase
 from .select import select_notes
 from .validate import validate_chart
 
@@ -29,6 +31,8 @@ def _statistics(notes, heads, peaks):
     errors = np.minimum(abs(times - before), abs(after - times))
     return {
         "noteCount": len(notes),
+        "groups": notes[-1]["group"],
+        "maxLabel": max(n["label"] for n in notes),
         "tap": sum(n["type"] == "tap" for n in notes),
         "hold": sum(n["type"] == "hold" for n in notes),
         "slide": sum(n["type"] == "slide" for n in notes),
@@ -39,7 +43,7 @@ def _statistics(notes, heads, peaks):
     }
 
 
-def _debug(directory, mono, rhythm, charts, heads):
+def _debug(directory, mono, rhythm, charts, heads, sections):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     peaks, _ = signal.find_peaks(rhythm.fine)
@@ -47,6 +51,7 @@ def _debug(directory, mono, rhythm, charts, heads):
         "bpm": round(rhythm.bpm, 2),
         "firstBeatSec": round(rhythm.first_beat, 3),
         "beatMode": rhythm.mode,
+        **sections,
         "reliableWindows": rhythm.reliable_windows,
         "totalWindows": rhythm.total_windows,
         "residualMedianMs": rhythm.residual_median_ms,
@@ -69,20 +74,38 @@ def _debug(directory, mono, rhythm, charts, heads):
         sf.write(directory / f"click_{d}.wav", mix, rate, subtype="PCM_16")
 
 
-def generate(source, title, artist, out, seed="20261220", debug_dir=None):
+def generate(source, title, artist, out, seed="20261220", debug_dir=None, *,
+             section_bars=None, section_start=None):
+    if section_bars is not None and (type(section_bars) is not int or not 1 <= section_bars <= 64):
+        raise ValueError("--section-bars 必须为 1 到 64 的整数")
+    if section_start is not None and (not math.isfinite(section_start) or section_start < 0):
+        raise ValueError("--section-start 必须为非负实数")
     if Path(source).resolve() == Path(out).resolve():
         raise ValueError("歌曲包路径不能与输入音频相同")
     wav, mono = decode(source)
     rhythm = track_beats(mono)
     grid = build_grid(mono, rhythm)
+    bars = grid.times[::16]
+    active = np.flatnonzero(grid.intensity >= 0)
+    first, last = int(active[0]), int(active[-1]) + 1
+    if section_bars is None:
+        section_bars = section_length(rhythm.bpm)
+    if section_start is None:
+        phase = section_phase(bar_features(mono, bars), first, last, section_bars)
+    else:
+        # 相邻小节线的中点归左边，恰好等距时取较小下标。
+        midpoints = (bars[:-1] + bars[1:]) / 2
+        phase = int(np.searchsorted(midpoints, section_start, side="left")) % section_bars
+    bounds = section_bounds(first, last, section_bars, phase)
+
     charts, heads = {}, {}
     for d in DIFFICULTIES:
-        heads[d] = select_notes(mono, grid, rhythm.period, d)
+        heads[d] = select_notes(mono, grid, rhythm.period, d, bounds)
         notes = layout(heads[d], d, seed)
         charts[d] = {
             "formatVersion": 1,
             "difficulty": d,
-            "level": round(min(10, max(1, _density(notes) * 4))),
+            "level": round(min(10, max(1, _density(notes) * 3))),
             "approachMs": APPROACH_MS[d],
             "notes": notes,
         }
@@ -94,7 +117,11 @@ def generate(source, title, artist, out, seed="20261220", debug_dir=None):
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     write_pack(out, manifest, wav, charts)
     if debug_dir is not None:
-        _debug(debug_dir, mono, rhythm, charts, heads)
+        _debug(debug_dir, mono, rhythm, charts, heads, {
+            "sectionBars": section_bars,
+            "sectionPhase": phase,
+            "sectionStarts": [round(float(bars[i]), 3) for i in bounds[:-1]],
+        })
     return manifest, charts, rhythm.mode
 
 
@@ -111,6 +138,8 @@ def main():
     parser.add_argument("--out", required=True, metavar="输出.luoyin")
     parser.add_argument("--seed", default="20261220")
     parser.add_argument("--debug-dir", metavar="目录")
+    parser.add_argument("--section-bars", type=int, metavar="小节数")
+    parser.add_argument("--section-start", type=float, metavar="秒")
     args = parser.parse_args()
     try:
         manifest, charts, mode = generate(**vars(args))

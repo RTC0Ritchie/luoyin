@@ -1,4 +1,4 @@
-import { currentAudioOffset, effectiveHitSound } from '../store/settings.js';
+import { currentAudioOffset, effectiveHitSound, sanitizeShield } from '../store/settings.js';
 import { APP_VERSION } from '../version.js';
 import { button, el, group, stepper } from './dom.js';
 
@@ -20,6 +20,34 @@ function toggle(label, getValue, onChange) {
   }
   update();
   return { row: setting(label, control), update };
+}
+
+function shieldSetting(settings, save) {
+  const input = el('input', 'shield-input');
+  input.type = 'text';
+  input.inputMode = 'numeric';
+  input.maxLength = 3;
+  input.value = String(settings.missShield);
+  input.setAttribute('aria-label', '失误抵免');
+  input.addEventListener('input', () => {
+    input.value = input.value.replace(/\D/g, '');
+    settings.missShield = sanitizeShield(input.value);
+    save();
+  });
+  function commit() {
+    settings.missShield = sanitizeShield(input.value);
+    input.value = String(settings.missShield);
+    save();
+  }
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter') commit();
+  });
+  const row = setting('失误抵免', input);
+  row.classList.add('shield-setting');
+  row.append(el('p', 'shield-note',
+    "每局可以抵免的失误次数（0–999）。没按上的音符会自动扣掉 1 次，并记为'不错'。对所有歌曲和难度都有效。"));
+  return row;
 }
 
 function storageSetting() {
@@ -87,7 +115,7 @@ export function mount(container, ctx) {
   updateOutput();
   page.append(header, group('settings-body',
     setting('输出方式', speaker, bluetooth), sound, setting('画面偏移', visual),
-    hit.row, early.row, storageSetting(),
+    hit.row, early.row, shieldSetting(s, save), storageSetting(),
   ));
   container.append(page);
   return { destroy: () => page.remove() };

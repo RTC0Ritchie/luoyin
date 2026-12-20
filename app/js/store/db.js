@@ -109,18 +109,26 @@ function songRange(songId) {
   return IDBKeyRange.bound([songId], [songId, []], false, true);
 }
 
+function deleteScores(tx, songId) {
+  const scores = tx.objectStore('scores');
+  const request = scores.index('bySong').openKeyCursor(songRange(songId));
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) return;
+    scores.delete(cursor.primaryKey);
+    cursor.continue();
+  };
+}
+
+export function clearScores(songId) {
+  return transact('scores', 'readwrite', tx => deleteScores(tx, songId));
+}
+
 export function deleteSong(songId) {
   return transact(['songs', 'audio', 'scores'], 'readwrite', tx => {
     tx.objectStore('songs').delete(songId);
     tx.objectStore('audio').delete(songId);
-    const scores = tx.objectStore('scores');
-    const request = scores.index('bySong').openKeyCursor(songRange(songId));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      scores.delete(cursor.primaryKey);
-      cursor.continue();
-    };
+    deleteScores(tx, songId);
   });
 }
 

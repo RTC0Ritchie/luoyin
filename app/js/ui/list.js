@@ -55,8 +55,9 @@ async function importFile(file, page, ctx) {
   try {
     const buffer = await file.arrayBuffer();
     await phase('正在校验…');
-    const { title, replaced } = await ctx.importPackBuffer(buffer, () => phase('正在保存…'));
+    const { title, replaced, chartsChanged } = await ctx.importPackBuffer(buffer, () => phase('正在保存…'));
     message = (replaced ? '已更新' : '已导入') + '《' + title + '》';
+    if (chartsChanged) message += '，谱面有变化，旧成绩已清除';
     onClick = ctx.showList;
   } catch (error) {
     message = importErrorText(error);

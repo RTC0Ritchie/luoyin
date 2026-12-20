@@ -109,7 +109,7 @@ luoyin/
 字段规则（校验器必须逐条检查，违反任何一条即判为不合法）：
 
 1. `formatVersion` 必须等于 1。`difficulty` ∈ {`easy`, `normal`, `hard`}。`level` 为 1 到 10 的整数。
-2. `approachMs`：光球飞行时间，整数，范围 [500, 1500]。生成器固定使用：easy 1100，normal 900，hard 800。
+2. `approachMs`：光球飞行时间，整数，范围 [500, 1500]。生成器固定使用：easy 900，normal 800，hard 700。
 3. `notes` 非空，按 `t` 升序排列；`id` 从 1 开始连续递增，与数组顺序一致。
 4. `t`：音符头的应击时刻，相对歌曲包内 `audio.wav` 第 0 个采样的秒数，保留 3 位小数，`t ≥ 1.0`。
 5. 任意两个音符头的间隔 ≥ 0.120 秒（不存在同时出现的音符头）。
@@ -174,7 +174,7 @@ luoyin/
 }
 ```
 
-- `songId`：`audio.wav` 全部字节的 SHA-1 十六进制串的前 16 个字符。同一 `songId` 再次导入时覆盖旧数据。
+- `songId`：`audio.wav` 全部字节的 SHA-1 十六进制串的前 16 个字符。同一 `songId` 再次导入时覆盖旧数据（本曲偏移和首次导入时间保留）；如果三张谱面的内容与已保存的不完全相同（比较 `JSON.stringify(charts)`），同时删除这首歌的全部成绩记录，导入完成的提示改为"已更新《歌名》，谱面有变化，旧成绩已清除"。
 - 歌曲包不含生成时间，保证同样的输入和种子生成的文件逐字节相同。
 
 ## 5. 时间轴与偏移
@@ -270,6 +270,8 @@ visualTime(now)  = engineSongTime(performance.now()) − (audioOffsetMs + songOf
 
 **7.6 统计量。** 音符数 `N`（谱面里的音符个数）；`gold`、`perfect`、`great` 的头命中次数；错过次数 `misses` = 头错过次数 + 节拍点失败次数；节拍点成功次数 `tickOk`；最大连击；共鸣触发次数；头命中误差的平均值 `meanErrMs`（带符号）和标准差 `stdErrMs`；早（`errMs < 0`）和晚（`errMs > 0`）的次数。
 
+**7.6a 失误抵免。** `createScore(noteCount, shield)` 的 `shield` 是本局可抵免的次数（0 到 999 的整数，默认 0）。每出现一次错过（头错过，或节拍点失败），如果剩余次数大于 0：剩余次数减 1，这次错过改按"不错"处理——`great` 计数加 1（不计入 `misses`），基础分 100，连击加 1，能量加 1，共鸣不被打断。它不计入误差统计：`meanErrMs`、`stdErrMs`、早晚次数只统计真正按到的音符头。长音符的节拍点失败被抵免时，这个音符仍然按 6.5 结束（判定器不知道抵免这回事），只是这次失败不算错过。剩余次数用完后按原规则处理。`Result` 里 `shieldTotal` 是开局时的次数，`shieldUsed` 是用掉的次数；`fullCombo` 为真的条件是 `misses = 0` 且 `shieldUsed = 0`。评级公式不变（抵免换来的"不错"计入 `great`）。
+
 **7.7 评级。** 记 `missRate = misses / N`，`greatRate = great / N`，`goldRate = gold / N`，自上而下取第一个满足的：
 
 | 评级 | 条件 |
@@ -282,7 +284,7 @@ visualTime(now)  = engineSongTime(performance.now()) − (audioOffsetMs + songOf
 | C | `missRate ≤ 0.20` |
 | D | 其余 |
 
-`fullCombo = (misses === 0)`。本版本没有血条，不会中途失败。
+`fullCombo = (misses === 0 且 shieldUsed === 0)`。本版本没有血条，不会中途失败。
 
 **7.8 判定文案与颜色。**
 
@@ -335,10 +337,11 @@ createJudge(preparedChart)
 `score.js`：
 
 ```js
-createScore(noteCount)
-//   apply(event) → {scoreDelta, combo, multiplier, feverActive, feverStarted, feverEnded, feverGauge}
+createScore(noteCount, shield = 0)
+//   apply(event) → {scoreDelta, combo, multiplier, feverActive, feverStarted, feverEnded, feverGauge,
+//                   shielded, shieldLeft}   // shielded：这次事件是否是一次被抵免的错过
 //   tick(songTime) → {feverActive, feverEnded, feverRemainingSec}   // 用于让共鸣按时间自然结束
-//   snapshot() → {score, combo, maxCombo, feverActive, feverGauge, feverRemainingSec}
+//   snapshot() → {score, combo, maxCombo, feverActive, feverGauge, feverRemainingSec, shieldLeft}
 //   result()   → Result（见下）
 ```
 
@@ -347,7 +350,8 @@ createScore(noteCount)
 ```js
 {score, rating, fullCombo, maxCombo, noteCount,
  counts: {gold, perfect, great, miss},     // miss = 头错过 + 节拍点失败
- tickOk, feverCount, meanErrMs, stdErrMs, earlyCount, lateCount}
+ tickOk, feverCount, meanErrMs, stdErrMs, earlyCount, lateCount,
+ shieldTotal, shieldUsed}
 ```
 
 `pack.js`：
@@ -369,7 +373,8 @@ mountGame(container, {
   audioBuffer,                // AudioBuffer；debugFakeClock 为 true 时可为 null
   chart,                      // 原始谱面对象（内部调用 prepareChart）
   meta: {title, artist, durationSec},
-  settings: {audioOffsetMs, songOffsetMs, visualOffsetMs, hitSound, showEarlyLate},
+  settings: {audioOffsetMs, songOffsetMs, visualOffsetMs, hitSound, showEarlyLate, missShield},
+                              // missShield：本局失误抵免次数，省略时为 0，原样传给 createScore
   debug: {fakeClock, autoplay},   // 可省略；fakeClock: boolean；autoplay: null | 'gold' | 'mixed'
   onExit(reason, result)      // reason ∈ {'finished', 'quit', 'retry'}；仅 'finished' 时 result 非空
 }) → {destroy()}
@@ -404,7 +409,7 @@ mountCalibration(container, {
 
 绘制顺序：背景 → 共鸣时的暗化层 → 长音符的轨迹和轨道 → 目标圈（`t` 较晚的先画，使较早的在上层）→ 光球 → 特效 → 浮动文字 → 状态栏 → 覆盖层。
 
-**目标圈。** 在 `t − approachMs` 时刻出现，150 ms 内透明度从 0 到 1。外圈为该类型颜色的圆环，外半径 70，线宽 8；内部填充 `rgba(10, 14, 30, 0.55)`；中央画 `label`，粗体，字高 56，白色，透明度 0.9。
+**目标圈。** 在 `t − approachMs` 时刻出现，150 ms 内透明度从 0 到 1。外圈为该类型颜色的圆环，外半径 70，线宽 8；内部填充 `rgba(10, 14, 30, 0.55)`；中央画 `label`，粗体，白色，透明度 0.9；`label` 小于 10 时字高 56，大于等于 10 时字高 46。
 
 **光球。** 与目标圈同时出现，按 8.1 的轨迹公式运动，径向渐变填充（中心偏白，边缘为类型颜色）。到达后停在圈心，直到被命中或判为错过。
 
@@ -422,7 +427,9 @@ mountCalibration(container, {
 - 暂停键：左上角，占 (16, 16) 到 (88, 88)，触摸有效区域扩大到 (0, 0) 到 (110, 110)。
 - 能量条：x ∈ [400, 800]，y ∈ [30, 46]，圆角。未共鸣时显示 `能量 / 250`；共鸣中显示剩余时间比例并改为金色，上方 (600, 22) 处不显示文字，条下方 (600, 78) 显示"共鸣时刻 ×2"，同时在背景之上、所有音符之下叠加一层全屏的 `rgba(0, 0, 0, 0.25)` 暗化（只压暗背景，音符、特效和文字的亮度不变）。
 - 分数：右对齐于 x = 1180，基线 y = 60，字高 40。
-- 连击：连击数 ≥ 5 时在 (600, 100) 显示"N 连击"，字高 30；每次增加时放大到 1.15 倍并在 120 ms 内回到 1。共鸣中连击文字下移到 (600, 118)。
+- 连击区：始终显示（连击为 0 时也显示）。连击数字水平、垂直都居中于 (250, 50)，字高 56，白色；连击为 0 时透明度 0.35，否则为 1；每次增加时放大到 1.15 倍并在 120 ms 内回到 1。数字下方、居中于 (250, 92) 处显示"连击"二字，字高 20，次要文字颜色。屏幕其他位置不再显示连击。
+- 抵免次数：仅当本局 `shieldTotal > 0` 时显示。文字"抵免 N"（N 为剩余次数）水平、垂直都居中于 (900, 44)，字高 24，次要文字颜色；N 为 0 时透明度 0.35。每用掉一次，在随后的 300 ms 内改用强调色，并从 1.2 倍缩回 1 倍。
+- 被抵免的错过：原本显示"错过"的地方改为显示"不错"（文案和颜色同 7.8 的 great），不播放打击音，不显示早晚提示。
 
 **预备与结束。** 开局前 2 秒在屏幕中央显示歌名和作者，1.5 秒后淡出。最后一个音符结束后 2 秒，或音频播完（取较早者），对局结束并调用 `onExit('finished', result)`。
 
@@ -436,15 +443,16 @@ mountCalibration(container, {
 
 1. **歌曲列表**（首页）。标题"落音"。列表区域可上下滚动（该区域单独设 `touch-action: pan-y`）。列出已导入的歌曲：歌名、作者、时长、BPM、三个难度各自的最高评级。按钮"导入歌曲包"、齿轮图标进入设置。没有歌曲时显示引导文字："还没有歌曲。点「导入歌曲包」，从"文件"里选择 .luoyin 文件。"
 2. **导入**。用 `<input type="file">`（不设置 `accept`，避免 iPadOS 把未知扩展名置灰）。读取文件 → `parsePack` → 三张谱面都通过 `validateChart` → 写入 IndexedDB。显示进度和结果；失败时显示中文错误原因。
-3. **歌曲详情**。歌名、作者、时长、BPM；三个难度按钮（显示"简单 / 适中 / 困难"、`level`、音符数、最高分和最高评级）；"本曲偏移"调节（−100 到 +100 ms，步长 5，默认 0）；"删除这首歌"（需二次确认）。点难度按钮后：`unlockAudio()` → 读取音频 → `decodeAudio` → `mountGame`。
+3. **歌曲详情**。歌名、作者、时长、BPM；三个难度按钮（显示"简单 / 适中 / 困难"、`level`、音符数、最高分和最高评级）；"本曲偏移"调节（−100 到 +100 ms，步长 5，默认 0）；"删除这首歌"（需二次确认）。设置里的失误抵免次数大于 0 时，在难度按钮下方显示一行"失误抵免：每局 N 次（可在设置里修改）"。点难度按钮后：`unlockAudio()` → 读取音频 → `decodeAudio` → `mountGame`。
 4. **对局**。由 `mountGame` 提供。
-5. **结算**。分数、评级、是否全连、最大连击、绝佳 / 完美 / 不错 / 错过的次数、平均偏差（"平均偏早 12 ms"或"平均偏晚 8 ms"，绝对值小于 3 显示"几乎没有偏差"）、偏差标准差。按钮"再来一次""返回"。若刷新了最高分，显示"新纪录"。
+5. **结算**。分数、评级、是否全连、最大连击、绝佳 / 完美 / 不错 / 错过的次数、平均偏差（"平均偏早 12 ms"或"平均偏晚 8 ms"，绝对值小于 3 显示"几乎没有偏差"）、偏差标准差。按钮"再来一次""返回"。若刷新了最高分，显示"新纪录"。`shieldTotal > 0` 时多显示一行"失误抵免：用了 X / N 次"。"全连"只在 `fullCombo` 为真时显示。使用了抵免的成绩照常保存、照常参与最高分比较。
 6. **设置**。
    - 输出方式：外放 / 蓝牙（单选）。两种方式各有自己的 `audioOffsetMs`。
    - 当前输出方式的"声音偏移"：显示数值，可用 − / + 按钮每次调 5 ms，范围 −100 到 +500；按钮"开始校准"进入 `mountCalibration`。
    - 画面偏移 `visualOffsetMs`：−100 到 +100，步长 5，默认 0。
    - 打击音开关：外放默认开，蓝牙默认关（切换输出方式时，若用户没有手动改过，则跟随默认）。
    - 显示早晚提示开关：默认开。
+   - 失误抵免 `missShield`：0 到 999 的整数，默认 0。用一个输入框直接输入数字（`type="text"`、`inputmode="numeric"`、`maxlength="3"`）。输入过程中立即去掉非数字字符；失去焦点或按回车时，空白按 0 处理，结果夹到 [0, 999]，写回输入框并保存。输入框下方的说明文字："每局可以抵免的失误次数（0–999）。没按上的音符会自动扣掉 1 次，并记为'不错'。对所有歌曲和难度都有效。"
    - 存储：显示是否已获得持久存储（`navigator.storage.persisted()`），未获得时提供"申请持久存储"按钮。
    - 版本号。
 7. **首次使用**。若当前输出方式从未校准过，在第一次开始对局前弹出提示"建议先校准声音偏移"，按钮"去校准""先不用"。
@@ -486,6 +494,7 @@ mountCalibration(container, {
 
 ```
 python -m chartgen INPUT_AUDIO --title 歌名 --artist 作者 --out 输出.luoyin [--seed 20261220] [--debug-dir 目录]
+                   [--section-bars 小节数] [--section-start 秒]
 ```
 
 处理流程（参数如下，不得自行更换算法路线；确有必要调整数值时在报告里说明）：
@@ -512,21 +521,32 @@ python -m chartgen INPUT_AUDIO --title 歌名 --artist 作者 --out 输出.luoyi
 
 **F. 选音符头。**
 
-- 每个难度可用的最细格点：取"拍、8 分、16 分"中时长不小于下限的最细一级。下限：easy 400 ms，normal 240 ms，hard 130 ms。若一拍的时长都小于下限，则只用隔拍。
+- 每个难度可用的最细格点：取"拍、8 分、16 分"中时长不小于下限的最细一级。下限：easy 240 ms，normal 130 ms，hard 130 ms。若一拍的时长都小于下限，则只用隔拍。
 - 每小节的音符头配额 = round(目标密度 × 小节时长)，不少于 1（静音小节为 0）。目标密度（个/秒）：
 
 | | 低 | 中 | 高 |
 |---|---|---|---|
-| easy | 0.45 | 0.85 | 1.20 |
-| normal | 0.90 | 1.30 | 1.70 |
-| hard | 1.40 | 2.10 | 2.80 |
+| easy | 0.90 | 1.30 | 1.70 |
+| normal | 1.40 | 2.10 | 2.80 |
+| hard | 2.00 | 3.00 | 4.00 |
 
 - 小节内按"显著度 + 位置加分"从高到低选取，直到用完配额。位置加分：第 1 拍 +0.25，其余整拍 +0.15，8 分的后半拍 +0.05，16 分的奇数位 0。显著度低于 0.15 的格点不选（配额可以用不完）。
-- 限制：连续被选中的相邻 8 分格点不超过 4 个；16 分奇数位的格点只有在显著度 ≥ 0.5 且紧邻（前或后一个 16 分格点）已被选中时才可选；全曲 16 分奇数位的音符头不超过音符头总数的 15%。
+- 限制（按难度）：
+
+| | easy | normal | hard |
+|---|---|---|---|
+| 连续被选中的相邻 8 分格点，最多 | 4 个 | 4 个 | 8 个 |
+| 16 分奇数位格点可选的显著度下限 | 0.5 | 0.5 | 0.35 |
+| 全曲 16 分奇数位音符头占音符头总数的上限 | 15% | 15% | 35% |
+| 连续被选中的相邻 16 分格点，最多 | 不另设限 | 不另设限 | 4 个 |
+
+  16 分奇数位的格点另外还要求紧邻（前或后一个 16 分格点）已被选中，三个难度相同。
+
+（0.3.0 起三个难度整体上移：原来的 normal 参数给了 easy，原来的 hard 参数给了 normal，hard 是新增的高手档。）
 
 **G. 长音符。**
 
-- 目标占比（占音符总数）：hold 10%（允许 7% 到 13%），slide 5%（允许 3% 到 7%）；easy 的 slide 为 3%（允许 2% 到 5%）。
+- 目标占比（占音符总数）：hold 10%（允许 7% 到 13%），slide 5%（允许 3% 到 7%）。三个难度相同。
 - 候选：到下一个音符头的间隔 ≥ 1.5 拍的音符头。按"持续度"从高到低取用：持续度 = 音符头之后 1 拍内的平均能量 ÷ 音符头时刻 ±30 ms 内的能量。
 - 候选不够时制造候选：在序号为 4 的倍数的小节（从第一个非静音小节起数，第 4、8、12……个）里，把最后一个落在整拍上的音符头变成长音符，并删除被它覆盖的后续音符头；按时间顺序逐个进行，直到达到目标占比。
 - 类型：把选中的候选按时间排序，每 3 个里的第 3 个为 slide，其余为 hold；slide 达到占比上限后全部为 hold。
@@ -534,7 +554,15 @@ python -m chartgen INPUT_AUDIO --title 歌名 --artist 作者 --out 输出.luoyi
 - 节拍点：`t` 之后每隔半拍一个，直到 `end` 之前（不含 `end`）。若半拍时长小于 200 ms，改为每隔一拍。
 - 长音符结束后至少留 0.150 秒才能有下一个音符头（第 3 节规则 11）；不满足时缩短长音符的时长，仍不满足则把它退回 tap。
 
-**H. 分组与序号。** 从第一个非静音小节起，每 4 小节一组；若某一组超过 16 个音符，把它拆成两个 2 小节的组。`label` 在组内从 1 递增。
+**H. 乐段与序号。** 序号（`label`）在每个乐段开头从 1 重新开始。一个乐段约等于四句旋律，长度固定为 S 个小节，位置由音色变化决定。`group` 就是乐段的编号。
+
+1. 小节与范围。小节的划分与 C 到 F 相同（每 16 个格点一个小节）。记小节线时刻为 `bars[0..nb]`，`first` = 第一个非静音小节的下标，`last` = 最后一个非静音小节的下标 + 1。
+2. 乐段长度 S。命令行给了 `--section-bars` 时用给定值（1 到 64 的整数）。否则在 {4, 8, 16} 中取使 `|ln(S × 小节时长 / 18)|` 最小的一个（即最接近 18 秒），小节时长 = 240 ÷ BPM 秒；相同时取较小的。
+3. 每小节的音色特征。`mel = librosa.feature.melspectrogram(y=单声道信号（float32）, sr=44100, n_fft=2048, hop_length=512, n_mels=12, fmax=11000)`，`db = librosa.power_to_db(mel + 1e-10)`（其余参数用默认值）。第 `i` 小节的特征 `M[i]` = `db` 在帧区间 `[round(bars[i] × 44100 / 512), round(bars[i+1] × 44100 / 512))`（夹到有效帧范围内）上对时间的平均，是一个 12 维向量；区间为空时取全 −100。
+4. 小节线的变化量。对 `w ∈ {1, 2, 4}`，对满足 `first + w ≤ b ≤ last − w` 的小节线 `b`：`d_w(b)` = 12 个频带上 `|mean(M[b : b+w]) − mean(M[b−w : b])|` 的平均值。把 `d_w` 除以它在所有有定义的 `b` 上的中位数（中位数为 0 时除以 1），再把大于 3.0 的值压到 3.0。`n(b)` = 在 `b` 处有定义的那几个 `w` 的结果的平均值。`n` 的定义域是 `first + 1 ≤ b ≤ last − 1`。
+5. 相位 φ。命令行给了 `--section-start T` 时，φ =（离 `T` 最近的小节线的下标）mod S。否则对 φ = 0 … S − 1，计算 `n(b)` 在定义域内所有 `b ≡ φ (mod S)` 上的平均值，取平均值最大的 φ；相差不到 1e-9 时取较小的 φ；某个 φ 没有任何 `b` 时不参与比较；定义域为空时 φ = `first` mod S。
+6. 乐段边界。边界集合 = `first`、`last`，以及所有满足 `first < b < last` 且 `b ≡ φ (mod S)` 的小节线。相邻两个边界之间是一个乐段。乐段多于一个时：第一个乐段的长度小于 S ÷ 2 个小节，就把它并入第二个；最后一个乐段的长度小于 S ÷ 2 个小节，就把它并入倒数第二个。
+7. 分配。音符头按所在小节（格点序号整除 16）归入乐段。没有音符的乐段跳过。某个乐段的音符超过 99 个时，在它的中间小节线（两端下标之和整除 2）把它一分为二，如此反复，直到每段都不超过 99 个或者只剩 1 个小节。`group` 按时间顺序从 1 起编号，`label` 在乐段内从 1 递增。摆放（I）里"组起点"指乐段起始小节线对应的格点。
 
 **I. 摆放。**
 
@@ -560,10 +588,10 @@ python -m chartgen INPUT_AUDIO --title 歌名 --artist 作者 --out 输出.luoyi
 
 **J. 输出。**
 
-- `level` = round(clamp(该难度的平均密度 × 4, 1, 10))，平均密度 = 音符数 ÷（末个音符时刻 − 首个音符时刻）。
+- `level` = round(clamp(该难度的平均密度 × 3, 1, 10))，平均密度 = 音符数 ÷（末个音符时刻 − 首个音符时刻）。
 - 用与第 3 节完全一致的规则自检三张谱面，任何一条不过就报错退出，不生成文件。
 - 写出歌曲包（第 4 节）。
-- 指定 `--debug-dir` 时另外写出：`report.json`（BPM、首拍、拍点模式、各难度的音符数 / 各类型数量 / 平均密度 / 16 分奇数位占比 / 音符头时刻到最近精细起音峰的偏差的中位数与第 90 百分位）、`beats.csv`（所有拍点时刻）、`click_easy.wav` / `click_normal.wav` / `click_hard.wav`（原曲降低 6 dB 后叠加每个音符头时刻的 1500 Hz、20 ms 短音，单声道 22050 Hz，用于人耳检查）。
+- 指定 `--debug-dir` 时另外写出：`report.json`（BPM、首拍、拍点模式、乐段长度 `sectionBars`、相位 `sectionPhase`、合并之后各乐段的起始时刻 `sectionStarts`（秒，3 位小数）、各难度的乐段数 `groups` 与最大序号 `maxLabel`、各难度的音符数 / 各类型数量 / 平均密度 / 16 分奇数位占比 / 音符头时刻到最近精细起音峰的偏差的中位数与第 90 百分位）、`beats.csv`（所有拍点时刻）、`click_easy.wav` / `click_normal.wav` / `click_hard.wav`（原曲降低 6 dB 后叠加每个音符头时刻的 1500 Hz、20 ms 短音，单声道 22050 Hz，用于人耳检查）。
 
 ## 13. 测试约定
 

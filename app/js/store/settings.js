@@ -10,11 +10,16 @@ export function defaultSettings() {
     visualOffsetMs: 0,
     hitSound: null,
     showEarlyLate: true,
+    missShield: 0,
   };
 }
 
 export function clampStep(value, delta, min, max) {
   return Math.min(max, Math.max(min, value + delta));
+}
+
+export function sanitizeShield(text) {
+  return Math.min(999, Number(text.replace(/\D/g, '')));
 }
 
 export function loadSettings(storage) {
@@ -40,6 +45,9 @@ export function loadSettings(storage) {
   }
   if (typeof saved.hitSound === 'boolean') settings.hitSound = saved.hitSound;
   if (typeof saved.showEarlyLate === 'boolean') settings.showEarlyLate = saved.showEarlyLate;
+  if (Number.isFinite(saved.missShield)) {
+    settings.missShield = clampStep(Math.round(saved.missShield), 0, 0, 999);
+  }
   return settings;
 }
 

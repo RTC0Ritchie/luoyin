@@ -239,8 +239,17 @@ function drawEffects(ctx, effects, time, sprites) {
   ctx.globalAlpha = 1;
 }
 
-function drawStatus(ctx, state, time, duration, comboAt) {
-  const { score, combo, feverActive, feverGauge, feverRemainingSec } = state;
+function drawCounter(ctx, value, x, y, size, color, scale, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.globalAlpha = alpha;
+  text(ctx, value, 0, 0, size, color);
+  ctx.restore();
+}
+
+function drawStatus(ctx, state, time, duration, { comboAt, shieldTotal, shieldAt }) {
+  const { score, combo, feverActive, feverGauge, feverRemainingSec, shieldLeft } = state;
   ctx.fillStyle = 'rgba(169,180,208,0.18)';
   ctx.fillRect(0, 0, FIELD_W, 4);
   ctx.fillStyle = ACCENT;
@@ -258,13 +267,13 @@ function drawStatus(ctx, state, time, duration, comboAt) {
     text(ctx, feverGauge + ' / ' + FEVER_THRESHOLD, 600, 22, 20, SECONDARY, 'center', 'alphabetic');
   }
   text(ctx, score, 1180, 60, 40, WHITE, 'right', 'alphabetic');
-  if (combo >= 5) {
-    const scale = 1 + 0.15 * (1 - clamp((time - comboAt) / 0.12));
-    ctx.save();
-    ctx.translate(600, feverActive ? 118 : 100);
-    ctx.scale(scale, scale);
-    text(ctx, combo + ' 连击', 0, 0, 30, WHITE);
-    ctx.restore();
+  const comboScale = combo === 0 ? 1 : 1 + 0.15 * (1 - clamp((time - comboAt) / 0.12));
+  drawCounter(ctx, combo, 250, 50, 56, WHITE, comboScale, combo === 0 ? 0.35 : 1);
+  text(ctx, '连击', 250, 92, 20, SECONDARY);
+  if (shieldTotal > 0) {
+    const pulse = 1 - clamp((time - shieldAt) / 0.3);
+    drawCounter(ctx, '抵免 ' + shieldLeft, 900, 44, 24, pulse > 0 ? ACCENT : SECONDARY,
+      1 + 0.2 * pulse, shieldLeft === 0 ? 0.35 : 1);
   }
 }
 
@@ -310,23 +319,23 @@ export function createRenderer(container, chart, meta, settings, judge, controls
   const visible = [];
   const effects = [];
   let first = 0;
-  let comboAt = -Infinity;
+  const counters = { comboAt: -Infinity, shieldAt: -Infinity, shieldTotal: settings.missShield ?? 0 };
   let lastTime, lastState;
   let scale, left, top;
 
-  function effect(event, start) {
+  function effect(event, start, shielded) {
     if (event.kind === 'end') return;
     const slot = slots[event.noteId - 1];
     const { note } = slot;
     let { x, y } = note;
     if (event.kind === 'tick' && event.ok) {
-      comboAt = slot.flash = start;
+      counters.comboAt = slot.flash = start;
       return;
     }
     const result = event.kind === 'head' ? event.result : 'miss';
     let hint = '';
     if (result !== 'miss') {
-      comboAt = start;
+      counters.comboAt = start;
       slot.hitTime = event.time;
       const error = Math.abs(event.errMs);
       if (settings.showEarlyLate && error >= 5) {
@@ -335,7 +344,8 @@ export function createRenderer(container, chart, meta, settings, judge, controls
     } else if (event.kind === 'tick' && note.type === 'slide') {
       [x, y] = pointOnPath(note.path, (event.time - note.t) / (note.end - note.t));
     }
-    effects.push({ x, y, start, result, hint, type: note.type });
+    if (shielded) counters.comboAt = counters.shieldAt = start;
+    effects.push({ x, y, start, result: shielded ? 'great' : result, hint, type: note.type });
   }
 
   function draw(time, state) {
@@ -369,13 +379,13 @@ export function createRenderer(container, chart, meta, settings, judge, controls
       ctx.globalAlpha = alpha;
       stamp(ctx, sprites[note.type].target, note.x, note.y, RING_R);
       ctx.globalAlpha = alpha * 0.9;
-      text(ctx, note.label, note.x, note.y, 56, WHITE);
+      text(ctx, note.label, note.x, note.y, note.label >= 10 ? 46 : 56, WHITE);
     }
     for (let i = visible.length - 1; i >= 0; i--) {
       drawBall(ctx, visible[i], time, chart.approachMs, sprites);
     }
     drawEffects(ctx, effects, time, sprites);
-    drawStatus(ctx, state, time, meta.durationSec, comboAt);
+    drawStatus(ctx, state, time, meta.durationSec, counters);
     if (time >= -LEAD_IN_SEC && time < 0) {
       ctx.globalAlpha = clamp(-time / 0.5);
       text(ctx, meta.title, FIELD_W / 2, FIELD_H / 2 - 26, 54, WHITE);

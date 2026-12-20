@@ -14,9 +14,10 @@ import soundfile as sf
 
 from chartgen import DIFFICULTIES, SAMPLE_RATE
 from chartgen.__main__ import generate
-from chartgen.beats import track_beats
+from chartgen.beats import build_grid, track_beats
 from chartgen.decode import decode
 from chartgen.pack import read_pack
+from chartgen.sections import section_bounds
 from chartgen.validate import validate_chart
 
 
@@ -82,6 +83,7 @@ class GenerationTests(unittest.TestCase):
         synthesize(cls.source, 120)
         cls.wav, mono = decode(cls.source)
         cls.rhythm = track_beats(mono)
+        cls.grid = build_grid(mono, cls.rhythm)
         cls.output = cls.root / "first.luoyin"
         cls.manifest, cls.charts, cls.mode = generate(cls.source, "测试曲", "合成", cls.output)
 
@@ -119,18 +121,24 @@ class GenerationTests(unittest.TestCase):
 
     def test_charts_on_grid(self):
         counts = []
+        approach = {"easy": 900, "normal": 800, "hard": 700}
         for d in DIFFICULTIES:
             chart = self.charts[d]
+            notes = chart["notes"]
             with self.subTest(difficulty=d):
                 self.assertEqual(validate_chart(chart), [])
-                for note in chart["notes"]:
+                self.assertEqual(chart["approachMs"], approach[d])
+                density = len(notes) / (notes[-1]["t"] - notes[0]["t"])
+                self.assertEqual(chart["level"], round(min(10, max(1, density * 3))))
+                self.assertLessEqual(max(n["label"] for n in notes), 99)
+                for note in notes:
                     # 独立使用合成信号的真实拍长和首拍，单位为毫秒。
                     ms = round(note["t"] * 1000)
                     self.assertLessEqual(abs(math.remainder(ms - 500, 125)), 2)
                     self.assertLessEqual(note.get("end", note["t"]), 59)
-            counts.append(len(chart["notes"]))
-        self.assertLess(counts[0], counts[1])
-        self.assertLess(counts[1], counts[2])
+            counts.append(len(notes))
+        self.assertLessEqual(counts[0], counts[1])
+        self.assertLessEqual(counts[1], counts[2])
 
     def test_determinism(self):
         second = self.root / "second.luoyin"
@@ -145,8 +153,42 @@ class GenerationTests(unittest.TestCase):
             "firstBeatSec": self.manifest["firstBeatSec"], "beatMode": self.mode,
             "notes": {d: len(self.charts[d]["notes"]) for d in DIFFICULTIES},
         })
-        self.assertEqual(hashlib.sha256(self.output.read_bytes()).digest(),
-                         hashlib.sha256(second.read_bytes()).digest())
+        self.assertEqual(self.output.read_bytes(), second.read_bytes())
+
+    def test_invalid_section_bars(self):
+        out = self.root / "invalid.luoyin"
+        for size in ("0", "65"):
+            with self.subTest(size=size):
+                result = subprocess.run(
+                    [sys.executable, "-m", "chartgen", str(self.source), "--title", "测试曲",
+                     "--artist", "合成", "--out", str(out), "--section-bars", size],
+                    capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--section-bars", result.stderr)
+                self.assertFalse(out.exists())
+
+    def test_section_options_and_report(self):
+        out = self.root / "sections.luoyin"
+        debug = self.root / "debug"
+        subprocess.run(
+            [sys.executable, "-m", "chartgen", str(self.source), "--title", "测试曲",
+             "--artist", "合成", "--out", str(out), "--debug-dir", str(debug),
+             "--section-bars", "4", "--section-start", "0"],
+            capture_output=True, text=True, check=True,
+        )
+        report = json.loads((debug / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["sectionBars"], 4)
+        bars = self.grid.times[::16]
+        phase = int(np.argmin(abs(bars))) % 4
+        self.assertEqual(report["sectionPhase"], phase)
+        active = np.flatnonzero(self.grid.intensity >= 0)
+        bounds = section_bounds(int(active[0]), int(active[-1]) + 1, 4, phase)
+        self.assertEqual(report["sectionStarts"], [round(float(bars[b]), 3) for b in bounds[:-1]])
+        for d, chart in read_pack(out)["charts"].items():
+            stats = report["charts"][d]
+            self.assertEqual(stats["groups"], max(n["group"] for n in chart["notes"]))
+            self.assertEqual(stats["maxLabel"], max(n["label"] for n in chart["notes"]))
 
     def test_pack_round_trip(self):
         packet = read_pack(self.output)

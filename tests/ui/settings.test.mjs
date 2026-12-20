@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  clampStep, currentAudioOffset, defaultSettings, effectiveHitSound, loadSettings, saveSettings,
+  clampStep, currentAudioOffset, defaultSettings, effectiveHitSound, loadSettings, sanitizeShield,
+  saveSettings,
 } from '../../app/js/store/settings.js';
 
 function storageWith(value) {
@@ -18,7 +19,7 @@ test('默认设置完整，每次创建的嵌套字段相互独立', () => {
     audioOffsetMs: { speaker: 30, bluetooth: 180 },
     calibrated: { speaker: false, bluetooth: false },
     calibPromptShown: { speaker: false, bluetooth: false },
-    visualOffsetMs: 0, hitSound: null, showEarlyLate: true,
+    visualOffsetMs: 0, hitSound: null, showEarlyLate: true, missShield: 0,
   };
   const settings = defaultSettings();
   assert.deepEqual(settings, expected);
@@ -47,9 +48,27 @@ test('只替换缺失或错误的字段，保留同组的有效字段', () => {
     v: 1, output: 'speaker', audioOffsetMs: { speaker: 30, bluetooth: 210 },
     calibrated: { speaker: true, bluetooth: false },
     calibPromptShown: { speaker: false, bluetooth: true },
-    visualOffsetMs: 0, hitSound: null, showEarlyLate: false,
+    visualOffsetMs: 0, hitSound: null, showEarlyLate: false, missShield: 0,
   });
   assert.deepEqual(loadSettings(storageWith('{"audioOffsetMs":null,"showEarlyLate":1}')), defaultSettings());
+});
+
+test('失误抵免默认关闭，只读取有限数字并四舍五入后夹到 0 到 999', () => {
+  assert.equal(defaultSettings().missShield, 0);
+  for (const [missShield, expected] of [
+    [5, 5], [1000, 999], [-3, 0], [2.6, 3], ['7', 0], [undefined, 0],
+  ]) {
+    const storage = storageWith(JSON.stringify({ missShield }));
+    assert.equal(loadSettings(storage).missShield, expected);
+  }
+});
+
+test('sanitizeShield 仅保留数字，空串按 0 处理，最多 999 次', () => {
+  for (const [text, expected] of [
+    ['', 0], ['12a', 12], ['999', 999], ['0005', 5], ['abc', 0], ['1234', 999],
+  ]) {
+    assert.equal(sanitizeShield(text), expected);
+  }
 });
 
 test('两种声音偏移和画面偏移分别夹到上下限', () => {
@@ -70,6 +89,7 @@ test('保存到 luoyin.settings 后能还原设置，声音偏移随输出切换
   s.calibPromptShown.speaker = true;
   s.visualOffsetMs = -15;
   s.hitSound = false;
+  s.missShield = 5;
   saveSettings(storage, s);
   assert.deepEqual(JSON.parse(storage.getItem('luoyin.settings')), s);
   const loaded = loadSettings(storage);

@@ -26,7 +26,7 @@ function silentWav() {
   return wav;
 }
 
-async function makePack() {
+async function makePack(changeChart = false) {
   const response = await fetch('../../tests/fixtures/chart_small.json');
   const fixture = await response.json();
   const wav = silentWav();
@@ -42,7 +42,12 @@ async function makePack() {
   const charts = difficulties.map(difficulty => {
     const entry = `chart_${difficulty}.json`;
     manifest.charts[difficulty] = { entry, level: fixture.level, noteCount: fixture.notes.length };
-    return [entry, jsonBytes({ ...fixture, difficulty, approachMs: approachMs[difficulty] })];
+    const chart = { ...fixture, difficulty, approachMs: approachMs[difficulty] };
+    if (changeChart && difficulty === 'normal') {
+      const [first, ...rest] = fixture.notes;
+      chart.notes = [{ ...first, x: first.x + 100 }, ...rest];
+    }
+    return [entry, jsonBytes(chart)];
   });
   const files = [['manifest.json', jsonBytes(manifest)], ['audio.wav', wav], ...charts];
   let offset = 0;
@@ -88,10 +93,12 @@ async function run() {
     const { buffer, songId, wavSize } = await makePack();
     stepName = 'openDb';
     db = await openDb(dbName);
+    let first;
     await check('首次导入', async () => {
-      const result = await importPackBuffer(buffer);
-      return result.songId === songId && result.replaced === false;
+      first = await importPackBuffer(buffer);
+      return first.songId === songId && first.replaced === false;
     });
+    await check('首次导入 chartsChanged 为假', () => first.chartsChanged === false);
     await check('listSongs', async () => {
       const songs = await listSongs();
       return songs.length === 1 && songs[0].songId === songId && !('charts' in songs[0]);
@@ -104,6 +111,25 @@ async function run() {
     await check('覆盖导入保留偏移', async () => {
       const result = await importPackBuffer(buffer);
       return result.replaced === true && (await getSong(songId)).songOffsetMs === 15;
+    });
+    await check('原样覆盖保留成绩', async () => {
+      await addScore(songId, 'normal', { score: 2000, rating: 'B', fullCombo: false });
+      const result = await importPackBuffer(buffer);
+      return result.replaced === true && result.chartsChanged === false &&
+        (await bestScores(songId)).normal?.score === 2000;
+    });
+    await check('一张谱面变化清除三个难度的成绩', async () => {
+      for (const key of ['easy', 'hard']) {
+        await addScore(songId, key, { score: 1000, rating: 'C', fullCombo: false });
+      }
+      const previous = await getSong(songId);
+      const changed = await makePack(true);
+      const result = await importPackBuffer(changed.buffer);
+      const song = await getSong(songId);
+      const best = await bestScores(songId);
+      return result.songId === songId && result.replaced === true && result.chartsChanged === true &&
+        difficulties.every(key => best[key] === null) && song.songOffsetMs === 15 &&
+        song.importedAt === previous.importedAt && (await getAudio(songId))?.byteLength === wavSize;
     });
     for (const score of [1000, 3000]) {
       await check('addScore ' + score, async () => {

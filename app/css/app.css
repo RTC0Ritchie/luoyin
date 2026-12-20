@@ -107,6 +107,8 @@ h1 { font-size: 34px; line-height: 1.25; }
 .actions { justify-content: center; }
 .stepper .button { padding: 0; font-size: 28px; font-weight: 500; }
 .stepper output { width: 106px; text-align: center; font-weight: 600; }
+.shield-note { grid-column: 1 / -1; color: var(--secondary); font-size: 17px; }
+.difficulties .shield-note, .statistics .shield-note { text-align: center; }
 
 /* 歌曲列表 */
 .library { padding-bottom: env(safe-area-inset-bottom); }
@@ -284,6 +286,7 @@ h1 { font-size: 34px; line-height: 1.25; }
   border-radius: 24px;
   background: var(--surface);
 }
+.statistics .shield-note { padding-bottom: 2vh; }
 .stats { display: grid; grid-template-columns: repeat(5, 1fr); padding: 3vh 0; }
 .stat { text-align: center; font-weight: 600; }
 .stat + .stat { border-left: 1px solid var(--line); }
@@ -315,6 +318,30 @@ h1 { font-size: 34px; line-height: 1.25; }
 .setting { flex: 1; min-height: 58px; width: 100%; }
 .setting + .setting { border-top: 1px solid var(--line); }
 .setting-name { font-size: 21px; font-weight: 600; }
+.shield-setting {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  flex: none;
+  row-gap: 4px;
+  padding: 6px 0 10px;
+}
+.shield-input {
+  width: 5ch;
+  min-width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .32);
+  border-radius: 16px;
+  background: var(--surface);
+  color: #FFFFFF;
+  font: inherit;
+  font-size: 22px;
+  font-weight: 600;
+  text-align: center;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.shield-input:focus { outline: 3px solid var(--accent); outline-offset: 3px; }
 .uncalibrated { font-size: 16px; color: var(--accent); margin-left: 14px; font-weight: 400; }
 .output-choice { width: 101px; }
 .toggle { width: 101px; gap: 14px; padding: 0; color: var(--secondary); }
@@ -359,6 +386,7 @@ h1 { font-size: 34px; line-height: 1.25; }
 @media (max-height: 560px) {
   :root { --edge: 10px; }
   .settings-body, .detail-body { padding: 0; }
+  .settings-body { justify-content: flex-start; overflow-y: auto; touch-action: pan-y; }
   .detail-body, .result { gap: 14px; }
   .song-info h1 { font-size: 30px; }
   .byline { margin-top: 4px; }
