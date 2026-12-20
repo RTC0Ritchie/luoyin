@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>落音 · 试玩</title>
+  <style>
+    body {
+      margin: 0; min-height: 100vh; color: #fff; background: linear-gradient(#0B1026, #1B1440);
+      font: 18px/1.6 -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+    main { max-width: 760px; margin: auto; padding: 24px; }
+    form { display: grid; gap: 18px; }
+    .row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    input, select, button { font: inherit; }
+    input[type=number] { width: 5em; }
+    button {
+      min-width: 56px; min-height: 56px; padding: 10px 32px; border: 0; border-radius: 16px;
+      background: #FFC53D; color: #0B1026; font-weight: bold;
+    }
+    #result { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #stage { position: fixed; inset: 0; touch-action: none; overscroll-behavior: none; }
+  </style>
+  <script type="module" src="./play.js"></script>
+</head>
+<body>
+  <main>
+    <form id="options">
+      <label>歌曲包（.luoyin） <input type="file" name="pack" required></label>
+      <div class="row">
+        难度
+        <label><input type="radio" name="difficulty" value="easy"> 简单</label>
+        <label><input type="radio" name="difficulty" value="normal" checked> 适中</label>
+        <label><input type="radio" name="difficulty" value="hard"> 困难</label>
+      </div>
+      <div class="row">
+        <label>声音偏移（毫秒） <input type="number" name="audioOffsetMs" value="30" required></label>
+        <label>本曲偏移（毫秒） <input type="number" name="songOffsetMs" value="0" required></label>
+        <label>画面偏移（毫秒） <input type="number" name="visualOffsetMs" value="0" required></label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" name="hitSound" checked> 打击音</label>
+        <label><input type="checkbox" name="showEarlyLate" checked> 早晚提示</label>
+        <label>自动演奏
+          <select name="autoplay">
+            <option value="">关</option>
+            <option value="gold">全部绝佳（gold）</option>
+            <option value="mixed">混合（mixed）</option>
+          </select>
+        </label>
+        <label><input type="checkbox" name="fakeClock"> 假时钟</label>
+      </div>
+      <div class="row">
+        <button type="submit" id="start">开始</button>
+        <button type="button" id="calibrate">校准</button>
+      </div>
+    </form>
+    <pre id="result"></pre>
+  </main>
+  <div id="stage" hidden></div>
+</body>
+</html>
