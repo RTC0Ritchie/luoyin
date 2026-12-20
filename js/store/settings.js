@@ -8,6 +8,7 @@ export function defaultSettings() {
     calibrated: { speaker: false, bluetooth: false },
     calibPromptShown: { speaker: false, bluetooth: false },
     visualOffsetMs: 0,
+    topMarginPx: 16,
     hitSound: null,
     showEarlyLate: true,
     missShield: 0,
@@ -42,6 +43,9 @@ export function loadSettings(storage) {
   }
   if (Number.isFinite(saved.visualOffsetMs)) {
     settings.visualOffsetMs = clampStep(saved.visualOffsetMs, 0, -100, 100);
+  }
+  if (Number.isFinite(saved.topMarginPx)) {
+    settings.topMarginPx = clampStep(saved.topMarginPx, 0, 0, 80);
   }
   if (typeof saved.hitSound === 'boolean') settings.hitSound = saved.hitSound;
   if (typeof saved.showEarlyLate === 'boolean') settings.showEarlyLate = saved.showEarlyLate;
