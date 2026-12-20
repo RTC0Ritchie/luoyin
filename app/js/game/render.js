@@ -307,6 +307,7 @@ function mountSurface(container, { resume, retry, quit }) {
 }
 
 export function createRenderer(container, chart, meta, settings, judge, controls) {
+  const { topInsetPx } = settings;
   const { canvas, overlay, remove } = mountSurface(container, controls);
   const ctx = canvas.getContext('2d', { alpha: false });
   const background = document.createElement('canvas');
@@ -397,7 +398,7 @@ export function createRenderer(container, chart, meta, settings, judge, controls
   function resize() {
     const rect = canvas.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio, 2);
-    const transform = fieldTransform(rect.width, rect.height);
+    const transform = fieldTransform(rect.width, rect.height, topInsetPx);
     scale = transform.scale * dpr;
     left = transform.left * dpr;
     top = transform.top * dpr;

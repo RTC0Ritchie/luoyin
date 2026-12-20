@@ -49,7 +49,9 @@ luoyin/
 ## 2. 坐标系与屏幕适配
 
 - 逻辑演奏场：宽 `FIELD_W = 1200`，高 `FIELD_H = 840`，单位记作 u。原点在左上角，x 向右，y 向下。
-- 适配：`scale = min(viewW / 1200, viewH / 840)`，演奏场等比缩放后在可视区域内水平、垂直居中。背景铺满整个屏幕。触点坐标用同一变换的逆变换换算回逻辑坐标。
+- 适配：记 `topInset` 为屏幕顶部要让开的高度（CSS 像素，见下）。`scale = min(viewW / 1200, (viewH − topInset) / 840)`，演奏场等比缩放后水平居中，垂直方向在 `topInset` 以下的区域内居中，即 `left = (viewW − 1200 × scale) / 2`，`top = topInset + (viewH − topInset − 840 × scale) / 2`。背景铺满整个屏幕（包括 `topInset` 以上的部分）。触点坐标用同一变换的逆变换换算回逻辑坐标。
+- `topInset` = 系统状态栏的高度（CSS 的 `env(safe-area-inset-top)`，由界面层测量）+ 设置里的"顶部留白" `topMarginPx`。iPad 上从主屏幕打开时，状态栏叠在页面上方并带一层模糊，不让开的话分数、连击会被挡住。
+- 页面铺满屏幕：`html` 和 `body` 都必须有纯色的 `background-color: #0B1026`（渐变之外再加一层底色），这样页面布局没有覆盖到的地方也是深色而不是白色。`#app` 和竖屏提示层平时用 `position: fixed; left: 0; top: 0; width: 100%; height: 100%`；在 `@media (display-mode: standalone), (display-mode: fullscreen)` 下把高度改为 `100vh`（iPad 主屏幕应用里，状态栏透明时 `100%` 会比屏幕矮一个状态栏的高度，在底部露出一条边，`100vh` 才是整个屏幕）。
 - Canvas 位图尺寸 = CSS 尺寸 × `min(devicePixelRatio, 2)`。
 - 角度：度，屏幕坐标系下 0° 指向右，90° 指向下，范围 [0, 360)。
 
@@ -373,8 +375,9 @@ mountGame(container, {
   audioBuffer,                // AudioBuffer；debugFakeClock 为 true 时可为 null
   chart,                      // 原始谱面对象（内部调用 prepareChart）
   meta: {title, artist, durationSec},
-  settings: {audioOffsetMs, songOffsetMs, visualOffsetMs, hitSound, showEarlyLate, missShield},
+  settings: {audioOffsetMs, songOffsetMs, visualOffsetMs, hitSound, showEarlyLate, missShield, topInsetPx},
                               // missShield：本局失误抵免次数，省略时为 0，原样传给 createScore
+                              // topInsetPx：第 2 节的 topInset（CSS 像素），省略时为 0
   debug: {fakeClock, autoplay},   // 可省略；fakeClock: boolean；autoplay: null | 'gold' | 'mixed'
   onExit(reason, result)      // reason ∈ {'finished', 'quit', 'retry'}；仅 'finished' 时 result 非空
 }) → {destroy()}
@@ -450,6 +453,7 @@ mountCalibration(container, {
    - 输出方式：外放 / 蓝牙（单选）。两种方式各有自己的 `audioOffsetMs`。
    - 当前输出方式的"声音偏移"：显示数值，可用 − / + 按钮每次调 5 ms，范围 −100 到 +500；按钮"开始校准"进入 `mountCalibration`。
    - 画面偏移 `visualOffsetMs`：−100 到 +100，步长 5，默认 0。
+   - 顶部留白 `topMarginPx`：0 到 80，步长 8，默认 16，用 − / + 按钮调节，显示为"16 px"。说明文字："对局画面离屏幕顶部多留出的距离。分数或连击被状态栏挡住时调大。"
    - 打击音开关：外放默认开，蓝牙默认关（切换输出方式时，若用户没有手动改过，则跟随默认）。
    - 显示早晚提示开关：默认开。
    - 失误抵免 `missShield`：0 到 999 的整数，默认 0。用一个输入框直接输入数字（`type="text"`、`inputmode="numeric"`、`maxlength="3"`）。输入过程中立即去掉非数字字符；失去焦点或按回车时，空白按 0 处理，结果夹到 [0, 999]，写回输入框并保存。输入框下方的说明文字："每局可以抵免的失误次数（0–999）。没按上的音符会自动扣掉 1 次，并记为'不错'。对所有歌曲和难度都有效。"

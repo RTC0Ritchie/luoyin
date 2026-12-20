@@ -1,11 +1,12 @@
 import { FIELD_W, FIELD_H } from '../core/constants.js';
 
-export function fieldTransform(width, height) {
-  const scale = Math.min(width / FIELD_W, height / FIELD_H);
+export function fieldTransform(width, height, topInset = 0) {
+  const availableHeight = height - topInset;
+  const scale = Math.min(width / FIELD_W, availableHeight / FIELD_H);
   return {
     scale,
     left: (width - FIELD_W * scale) / 2,
-    top: (height - FIELD_H * scale) / 2,
+    top: topInset + (availableHeight - FIELD_H * scale) / 2,
   };
 }
 
@@ -15,7 +16,7 @@ export function eventTimeMs(event) {
   return stamp <= 0 || Math.abs(stamp - now) > 250 ? now : stamp;
 }
 
-export function listenInput(canvas, { down, move, up, pause }) {
+export function listenInput(canvas, { down, move, up, pause, topInsetPx }) {
   const active = new Set();
   canvas.style.touchAction = 'none';
 
@@ -30,7 +31,7 @@ export function listenInput(canvas, { down, move, up, pause }) {
     }
 
     const rect = canvas.getBoundingClientRect();
-    const { scale, left, top } = fieldTransform(rect.width, rect.height);
+    const { scale, left, top } = fieldTransform(rect.width, rect.height, topInsetPx);
     const x0 = rect.left + left;
     const y0 = rect.top + top;
     if (type === 'pointerdown') {

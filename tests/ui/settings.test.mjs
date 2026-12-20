@@ -19,7 +19,7 @@ test('默认设置完整，每次创建的嵌套字段相互独立', () => {
     audioOffsetMs: { speaker: 30, bluetooth: 180 },
     calibrated: { speaker: false, bluetooth: false },
     calibPromptShown: { speaker: false, bluetooth: false },
-    visualOffsetMs: 0, hitSound: null, showEarlyLate: true, missShield: 0,
+    visualOffsetMs: 0, topMarginPx: 16, hitSound: null, showEarlyLate: true, missShield: 0,
   };
   const settings = defaultSettings();
   assert.deepEqual(settings, expected);
@@ -48,9 +48,19 @@ test('只替换缺失或错误的字段，保留同组的有效字段', () => {
     v: 1, output: 'speaker', audioOffsetMs: { speaker: 30, bluetooth: 210 },
     calibrated: { speaker: true, bluetooth: false },
     calibPromptShown: { speaker: false, bluetooth: true },
-    visualOffsetMs: 0, hitSound: null, showEarlyLate: false, missShield: 0,
+    visualOffsetMs: 0, topMarginPx: 16, hitSound: null, showEarlyLate: false, missShield: 0,
   });
   assert.deepEqual(loadSettings(storageWith('{"audioOffsetMs":null,"showEarlyLate":1}')), defaultSettings());
+});
+
+test('顶部留白默认 16 px，只读取有限数字并夹到 0 到 80', () => {
+  assert.equal(defaultSettings().topMarginPx, 16);
+  for (const [topMarginPx, expected] of [
+    [40, 40], [200, 80], [-8, 0], ['24', 16], [undefined, 16],
+  ]) {
+    const storage = storageWith(JSON.stringify({ topMarginPx }));
+    assert.equal(loadSettings(storage).topMarginPx, expected);
+  }
 });
 
 test('失误抵免默认关闭，只读取有限数字并四舍五入后夹到 0 到 999', () => {

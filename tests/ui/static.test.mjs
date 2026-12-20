@@ -4,6 +4,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 
 const app = new URL('../../app/', import.meta.url);
 
+test('主屏幕应用使用 100vh 铺满屏幕，不使用 inset 简写定位', () => {
+  const css = readFileSync(new URL('css/app.css', app), 'utf8');
+  assert.match(css, /display-mode: standalone/);
+  assert.match(css, /100vh/);
+  assert.doesNotMatch(css, /inset\s*:\s*0/);
+});
+
 test('主站脚本、页面、样式和清单没有外链或从根目录起算的资源路径', () => {
   for (const file of readdirSync(app, { recursive: true })) {
     const path = file.replaceAll('\\', '/');

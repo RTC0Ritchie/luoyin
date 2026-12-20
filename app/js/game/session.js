@@ -74,6 +74,7 @@ export function mountGame(container, { audioBuffer, chart, meta, settings, debug
   // 自动演奏时将真实指针独立编号，避免与 1000 起的虚拟指针冲突。
   const realId = id => autoplay ? -1 - id : id;
   const unlisten = listenInput(view.canvas, {
+    topInsetPx: settings.topInsetPx,
     down(id, ms, x, y) {
       if (phase === 'playing') accept(judge.pointerDown(realId(id), judgeTime(ms), x, y));
     },

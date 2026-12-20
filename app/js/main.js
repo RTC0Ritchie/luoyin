@@ -162,6 +162,16 @@ async function requestWakeLock() {
   }
 }
 
+function measureSafeAreaTop() {
+  const probe = el('div');
+  probe.style.cssText = 'position: fixed; top: 0; left: 0; width: 0; ' +
+    'height: env(safe-area-inset-top, 0px); visibility: hidden; pointer-events: none;';
+  document.body.append(probe);
+  const height = probe.getBoundingClientRect().height;
+  probe.remove();
+  return Number.isFinite(height) ? height : 0;
+}
+
 function runGame(song, difficulty, audioBuffer) {
   const { title, artist, durationSec } = song.manifest;
   const options = {
@@ -170,6 +180,7 @@ function runGame(song, difficulty, audioBuffer) {
       audioOffsetMs: currentAudioOffset(settings), songOffsetMs: song.songOffsetMs,
       visualOffsetMs: settings.visualOffsetMs, hitSound: effectiveHitSound(settings),
       showEarlyLate: settings.showEarlyLate, missShield: settings.missShield,
+      topInsetPx: measureSafeAreaTop() + settings.topMarginPx,
     },
     onExit(reason, result) {
       clear();

@@ -22,9 +22,13 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-html, body, #app {
+html, body {
   width: 100%;
   height: 100%;
+  background-color: #0B1026;
+}
+
+html, body, #app {
   margin: 0;
   overflow: hidden;
   overscroll-behavior: none;
@@ -33,7 +37,7 @@ html, body, #app {
 
 body {
   color: #FFFFFF;
-  background:
+  background-image:
     radial-gradient(circle 65vh at 18% 28%, rgba(59, 76, 202, .18), transparent),
     radial-gradient(circle 65vh at 82% 76%, rgba(122, 59, 202, .18), transparent),
     linear-gradient(#0B1026, #1B1440);
@@ -41,7 +45,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-#app, .portrait { position: fixed; inset: 0; }
+#app, .portrait { position: fixed; left: 0; top: 0; width: 100%; height: 100%; }
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  #app, .portrait { height: 100vh; }
+}
 .portrait { display: none; }
 h1, p { margin: 0; }
 h1 { font-size: 34px; line-height: 1.25; }
@@ -318,7 +325,7 @@ h1 { font-size: 34px; line-height: 1.25; }
 .setting { flex: 1; min-height: 58px; width: 100%; }
 .setting + .setting { border-top: 1px solid var(--line); }
 .setting-name { font-size: 21px; font-weight: 600; }
-.shield-setting {
+.setting-with-note {
   display: grid;
   grid-template-columns: 1fr auto;
   flex: none;
