@@ -1,4 +1,4 @@
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 const CACHE = 'luoyin-' + VERSION;
 const PRECACHE = [
   './',
@@ -12,6 +12,7 @@ const PRECACHE = [
   './js/core/judge.js',
   './js/core/pack.js',
   './js/core/score.js',
+  './js/core/sync.js',
   './js/game/audio.js',
   './js/game/calibrate.js',
   './js/game/clock.js',

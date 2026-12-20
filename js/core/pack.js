@@ -1,6 +1,6 @@
 const MAGIC = 'LUOYINPK';
 const NAMES = [
-  'manifest.json', 'audio.wav', 'chart_easy.json', 'chart_normal.json', 'chart_hard.json',
+  'manifest.json', null, 'chart_easy.json', 'chart_normal.json', 'chart_hard.json',
 ];
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -9,6 +9,21 @@ function readJson(data, start, length, name) {
     return JSON.parse(decoder.decode(new Uint8Array(data, start, length)));
   } catch {
     throw new Error(`${name} 不是有效的 UTF-8 JSON`);
+  }
+}
+
+function validMp3Audio(audio) {
+  const sync = audio?.sync;
+  if (audio?.entry !== 'audio.mp3' || audio.codec !== 'mp3' ||
+      !sync || typeof sync !== 'object' || Array.isArray(sync) ||
+      sync.rate !== 5512.5 || sync.count !== 4096 ||
+      !Number.isFinite(sync.startSec) || sync.startSec < 0 || typeof sync.data !== 'string') {
+    return false;
+  }
+  try {
+    return atob(sync.data).length === 8192;
+  } catch {
+    return false;
   }
 }
 
@@ -40,11 +55,10 @@ export function parsePack(data) {
   }
   let cursor = 0;
   for (let i = 0; i < NAMES.length; i++) {
-    const entry = entries[i];
-    if (entry?.name !== NAMES[i]) {
+    const { name, offset, length } = entries[i] ?? {};
+    if (NAMES[i] !== null && name !== NAMES[i]) {
       throw new Error(`歌曲包条目名称或顺序错误，第 ${i + 1} 项应为 ${NAMES[i]}`);
     }
-    const { name, offset, length } = entry;
     if (!Number.isSafeInteger(offset) || offset < 0 ||
         !Number.isSafeInteger(length) || length < 0 ||
         offset + length > view.byteLength - dataStart) {
@@ -56,8 +70,15 @@ export function parsePack(data) {
 
   const parseEntry = entry => readJson(data, dataStart + entry.offset, entry.length, entry.name);
   const manifest = parseEntry(entries[0]);
-  if (manifest?.format !== 'luoyin-pack' || manifest.formatVersion !== 1) {
+  if (manifest?.format !== 'luoyin-pack' || ![1, 2].includes(manifest.formatVersion)) {
     throw new Error('歌曲包清单格式或版本错误');
+  }
+  const audioName = manifest.formatVersion === 1 ? 'audio.wav' : 'audio.mp3';
+  if (entries[1].name !== audioName) {
+    throw new Error(`歌曲包条目名称或顺序错误，清单版本 ${manifest.formatVersion} 的第 2 项应为 ${audioName}`);
+  }
+  if (manifest.formatVersion === 2 && !validMp3Audio(manifest.audio)) {
+    throw new Error('歌曲包的对齐参考无效');
   }
   const charts = {
     easy: parseEntry(entries[2]),
