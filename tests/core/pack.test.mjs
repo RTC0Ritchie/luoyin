@@ -7,6 +7,13 @@ const manifest = { format: 'luoyin-pack', formatVersion: 1, title: '合成测试
 const audio = Buffer.alloc(48, 0xa5);
 audio.write('RIFF', 0);
 audio.write('WAVE', 8);
+const sync = { rate: 5512.5, count: 4096, startSec: 6, data: Buffer.alloc(8192).toString('base64') };
+const mp3Audio = { entry: 'audio.mp3', codec: 'mp3', sync };
+const v2 = {
+  changes: { formatVersion: 2, audio: mp3Audio },
+  audioName: 'audio.mp3',
+  audioBytes: Buffer.from([0xff, 0xfb, 0x90, 0x64, 0x00]),
+};
 // 这些 JSON 故意没有音符，解析容器时不能调用谱面校验器。
 const charts = {
   easy: { difficulty: 'easy', level: 1 },
@@ -14,10 +21,10 @@ const charts = {
   hard: { difficulty: 'hard', level: 10 },
 };
 
-function pack({ changes, alterEntries, invalidJson } = {}) {
+function pack({ changes, alterEntries, invalidJson, audioName = 'audio.wav', audioBytes = audio } = {}) {
   const files = [
     ['manifest.json', { ...manifest, ...changes }],
-    ['audio.wav', audio],
+    [audioName, audioBytes],
     ['chart_easy.json', charts.easy],
     ['chart_normal.json', charts.normal],
     ['chart_hard.json', charts.hard],
@@ -25,7 +32,7 @@ function pack({ changes, alterEntries, invalidJson } = {}) {
   const entries = [];
   let offset = 0;
   const data = files.map(([name, value]) => {
-    const bytes = name === 'audio.wav' ? value :
+    const bytes = Buffer.isBuffer(value) ? value :
       Buffer.from(name === invalidJson ? '{' : JSON.stringify(value), 'utf8');
     entries.push({ name, offset, length: bytes.length });
     offset += bytes.length;
@@ -109,6 +116,41 @@ test('拒绝相邻条目重叠或存在空隙', () => {
 test('拒绝清单 format 和 formatVersion 错误', () => {
   rejects(pack({ changes: { format: 'invalid' } }), /清单/);
   rejects(pack({ changes: { formatVersion: 2 } }), /清单/);
+  rejects(pack({ changes: { formatVersion: 3 } }), /^歌曲包清单格式或版本错误$/);
+});
+
+test('版本 2 原样返回 MP3 字节、带对齐参考的清单和三张谱面', () => {
+  const parsed = parsePack(pack(v2));
+  assert.deepEqual(parsed.manifest, { ...manifest, ...v2.changes });
+  assert.ok(parsed.audio instanceof ArrayBuffer);
+  assert.deepEqual(Buffer.from(parsed.audio), v2.audioBytes);
+  assert.deepEqual(parsed.charts, charts);
+});
+
+test('音频条目名称必须和清单版本相符', () => {
+  rejects(pack({ ...v2, audioName: 'audio.wav' }), /条目名称.*audio\.mp3/);
+  rejects(pack({ audioName: 'audio.mp3' }), /条目名称.*audio\.wav/);
+});
+
+test('版本 2 拒绝缺失或无效的音频信息与对齐参考', () => {
+  const invalid = [
+    undefined,
+    { ...mp3Audio, entry: 'audio.wav' },
+    { ...mp3Audio, codec: 'wav' },
+    { ...mp3Audio, sync: null },
+    ...[
+      { data: Buffer.alloc(8191).toString('base64') },
+      { data: '!' + sync.data },
+      { data: null },
+      { count: 4095 },
+      { rate: 5512 },
+      { startSec: -1 },
+      { startSec: '6' },
+    ].map(patch => ({ ...mp3Audio, sync: { ...sync, ...patch } })),
+  ];
+  for (const audio of invalid) {
+    rejects(pack({ ...v2, changes: { formatVersion: 2, audio } }), /^歌曲包的对齐参考无效$/);
+  }
 });
 
 for (const name of ['manifest.json', 'chart_easy.json', 'chart_normal.json', 'chart_hard.json']) {

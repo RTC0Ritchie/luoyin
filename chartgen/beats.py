@@ -62,6 +62,7 @@ def _fine_onsets(mono):
     # 441 点对称窗的 same 卷积以采样点为窗心。每毫秒独立取整，避免累计误差。
     centers = np.rint(np.arange(math.ceil(len(mono) * 1000 / SAMPLE_RATE))
                       * SAMPLE_RATE / 1000).astype(int)
+    np.clip(centers, 0, len(mono) - 1, out=centers)
     window = np.hanning(round(0.010 * SAMPLE_RATE))
     window /= window.sum()
     fine = np.zeros(len(centers))
@@ -102,27 +103,27 @@ def _peak_position(values, peak):
     return peak + (v * rise - u * fall) / (2 * (rise + fall))
 
 
-def _fine_peak(fine, phase, period):
-    """相位相对传入片段的起点，返回搜索中心到峰的偏移（秒）及显著度。"""
+def _fine_peak(fine, phase, period, radius):
+    """相位相对片段起点，返回峰的偏移（秒）、显著度及是否位于搜索范围内部。"""
     size = round(period * 1000)
     offsets = np.arange(size) - size // 2
     beats = np.arange(phase % period - period, len(fine) / 1000 + period, period)
     folded = _fold(fine, 1000, beats, offsets / 1000)
     smoothed = np.convolve(np.pad(folded, 2, mode="wrap"), np.ones(5) / 5, mode="valid")
-    radius = int(period * 1000 / 4)
+    radius = int(radius * 1000)
     search = smoothed[size // 2 - radius:size // 2 + radius + 1]
     peak = int(search.argmax())
     if search[peak] == 0:
-        return 0.0, 0.0
+        return 0.0, 0.0, False
     shift = (_peak_position(search, peak) - radius) / 1000
-    return shift, search[peak] / smoothed.mean()
+    return shift, search[peak] / smoothed.mean(), 0 < peak < len(search) - 1
 
 
 def _phase(onset, fine, duration, period):
     base = np.arange(0, duration, period)
     phases = np.arange(0, period, 0.001)
     coarse = phases[_fold(onset, SAMPLE_RATE / HOP, base, phases).argmax()]
-    shift, _ = _fine_peak(fine, coarse, period)
+    shift, _, _ = _fine_peak(fine, coarse, period, period / 4)
     return float((coarse + shift) % period)
 
 
@@ -133,10 +134,12 @@ def _measure_windows(fine, duration, phase, period):
     indices = np.ceil(edges * 1000).astype(int)
     centers, shifts = [], []
     delta = 0.0
+    radius = min(period / 4, 0.060)
     for i, (start, stop) in enumerate(zip(indices, indices[1:])):
-        # 在上个可靠相位的 ±P/4 内找峰，跨周期时仍累计相对原网格的偏移。
-        shift, rho = _fine_peak(fine[start:stop], phase + delta - start / 1000, period)
-        if rho >= 2.0:
+        # 以上个可靠窗口为中心，端点上的峰不能用于累计偏移或拟合。
+        shift, rho, interior = _fine_peak(fine[start:stop], phase + delta - start / 1000,
+                                          period, radius)
+        if rho >= 2.0 and interior:
             delta += shift
             centers.append((edges[i] + edges[i + 1]) / 2)
             shifts.append(delta)

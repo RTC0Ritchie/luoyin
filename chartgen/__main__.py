@@ -16,6 +16,7 @@ from .layout import layout
 from .pack import json_bytes, make_manifest, write_pack
 from .sections import bar_features, section_bounds, section_length, section_phase
 from .select import select_notes
+from .sync import make_sync
 from .validate import validate_chart
 
 
@@ -43,7 +44,7 @@ def _statistics(notes, heads, peaks):
     }
 
 
-def _debug(directory, mono, rhythm, charts, heads, sections):
+def _debug(directory, mono, rhythm, charts, heads, details):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     peaks, _ = signal.find_peaks(rhythm.fine)
@@ -51,7 +52,7 @@ def _debug(directory, mono, rhythm, charts, heads, sections):
         "bpm": round(rhythm.bpm, 2),
         "firstBeatSec": round(rhythm.first_beat, 3),
         "beatMode": rhythm.mode,
-        **sections,
+        **details,
         "reliableWindows": rhythm.reliable_windows,
         "totalWindows": rhythm.total_windows,
         "residualMedianMs": rhythm.residual_median_ms,
@@ -75,14 +76,14 @@ def _debug(directory, mono, rhythm, charts, heads, sections):
 
 
 def generate(source, title, artist, out, seed="20261220", debug_dir=None, *,
-             section_bars=None, section_start=None):
+             section_bars=None, section_start=None, audio="mp3", audio_quality=4):
     if section_bars is not None and (type(section_bars) is not int or not 1 <= section_bars <= 64):
         raise ValueError("--section-bars 必须为 1 到 64 的整数")
     if section_start is not None and (not math.isfinite(section_start) or section_start < 0):
         raise ValueError("--section-start 必须为非负实数")
     if Path(source).resolve() == Path(out).resolve():
         raise ValueError("歌曲包路径不能与输入音频相同")
-    wav, mono = decode(source)
+    audio_bytes, mono = decode(source, audio=audio, audio_quality=audio_quality)
     rhythm = track_beats(mono)
     grid = build_grid(mono, rhythm)
     bars = grid.times[::16]
@@ -112,16 +113,22 @@ def generate(source, title, artist, out, seed="20261220", debug_dir=None, *,
         errors = validate_chart(charts[d])
         if errors:
             raise ValueError(f"{d} 谱面自检失败，" + "；".join(errors))
-    manifest = make_manifest(wav, title, artist, len(mono) / SAMPLE_RATE,
-                             round(rhythm.bpm, 2), rhythm.first_beat, seed, charts)
+    sync = make_sync(mono) if audio == "mp3" else None
+    manifest = make_manifest(audio_bytes, title, artist, len(mono) / SAMPLE_RATE,
+                             round(rhythm.bpm, 2), rhythm.first_beat, seed, charts, sync=sync)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    write_pack(out, manifest, wav, charts)
+    write_pack(out, manifest, audio_bytes, charts)
     if debug_dir is not None:
-        _debug(debug_dir, mono, rhythm, charts, heads, {
+        details = {
+            "audio": audio,
+            "audioBytes": len(audio_bytes),
             "sectionBars": section_bars,
             "sectionPhase": phase,
-            "sectionStarts": [round(float(bars[i]), 3) for i in bounds[:-1]],
-        })
+            "sectionStarts": [round(max(0.0, float(bars[i])), 3) for i in bounds[:-1]],
+        }
+        if sync is not None:
+            details["syncStartSec"] = sync["startSec"]
+        _debug(debug_dir, mono, rhythm, charts, heads, details)
     return manifest, charts, rhythm.mode
 
 
@@ -140,6 +147,8 @@ def main():
     parser.add_argument("--debug-dir", metavar="目录")
     parser.add_argument("--section-bars", type=int, metavar="小节数")
     parser.add_argument("--section-start", type=float, metavar="秒")
+    parser.add_argument("--audio", choices=("mp3", "wav"), default="mp3")
+    parser.add_argument("--audio-quality", type=int, choices=range(10), default=4, metavar="N")
     args = parser.parse_args()
     try:
         manifest, charts, mode = generate(**vars(args))

@@ -25,7 +25,7 @@ export async function importPackBuffer(arrayBuffer, onSaving = null) {
     importedAt: previous?.importedAt ?? Date.now(),
   };
   if (onSaving) await onSaving();
-  // parsePack 已用 ArrayBuffer.slice 独立复制 WAV 段。
+  // parsePack 已独立复制音频条目，WAV 和 MP3 都原样保存。
   await putSong(record, audio);
   if (chartsChanged) await clearScores(songId);
   return { songId, title, replaced, chartsChanged };

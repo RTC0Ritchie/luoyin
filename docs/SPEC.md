@@ -151,8 +151,9 @@ luoyin/
 ]}
 ```
 
-- `offset` 相对数据区起点（即文件偏移 16 + H）。五个条目必须全部存在，名字固定如上，顺序固定如上。
-- `audio.wav`：RIFF/WAVE，PCM 16 位，44100 Hz，双声道。谱面里的所有时刻都以这个文件的第 0 个采样为零点。之所以用 WAV 而不是 MP3，是因为各解码器对 MP3 的起始延迟处理不同，会让谱面整体偏移几十毫秒。
+- `offset` 相对数据区起点（即文件偏移 16 + H）。五个条目必须全部存在，顺序固定如上。第 2 个条目是音频，名字是 `audio.wav`（清单 `formatVersion` 为 1）或 `audio.mp3`（清单 `formatVersion` 为 2）；其余四个名字固定如上。
+- `audio.wav`（版本 1）：RIFF/WAVE，PCM 16 位，44100 Hz，双声道。谱面里的所有时刻都以这个文件的第 0 个采样为零点。
+- `audio.mp3`（版本 2，0.4.0 起的默认格式）：MP3，44100 Hz，双声道。体积约为 WAV 的八分之一。各解码器对 MP3 开头的延迟处理不同（有的去掉编码器延迟，有的不去），所以版本 2 的清单里带一段"对齐参考"（见下面的 `audio.sync`），游戏在解码后用它量出这台设备上的实际延迟并自动抵消。谱面里的所有时刻以"生成器用 ffmpeg 解码这个 MP3 得到的 PCM 的第 0 个采样"为零点。
 - `manifest.json`：
 
 ```json
@@ -176,7 +177,20 @@ luoyin/
 }
 ```
 
-- `songId`：`audio.wav` 全部字节的 SHA-1 十六进制串的前 16 个字符。同一 `songId` 再次导入时覆盖旧数据（本曲偏移和首次导入时间保留）；如果三张谱面的内容与已保存的不完全相同（比较 `JSON.stringify(charts)`），同时删除这首歌的全部成绩记录，导入完成的提示改为"已更新《歌名》，谱面有变化，旧成绩已清除"。
+版本 2 的清单把 `formatVersion` 写成 2，并多一个字段：
+
+```json
+"audio": {
+  "entry": "audio.mp3",
+  "codec": "mp3",
+  "sync": {"rate": 5512.5, "startSec": 12.5, "count": 4096, "data": "<base64>"}
+}
+```
+
+- `audio.sync` 是对齐参考：生成器解码得到的单声道信号（左右声道的平均）从 `startSec` 开始、每 8 个采样取一次平均得到的 `count` 个值，即 `ref[i] = mean(mono[p0 + 8i : p0 + 8i + 8])`，`p0 = round(startSec × 44100)`。`rate` 固定为 5512.5（= 44100 ÷ 8），`count` 固定为 4096（约 0.743 秒）。`data` 是把 `ref` 乘以 `32767 ÷ max|ref|`（全为 0 时不缩放）后四舍五入成 int16、按小端排列再做 base64 的结果。
+- `startSec` 的选法：候选值为 5.0、5.5、6.0……，要求 `startSec + 4096 × 8 ÷ 44100 ≤ min(时长 − 1, 90)`；取使 `Σ (ref[i+1] − ref[i])²`（缩放前）最大的一个，相同时取最早的。没有任何候选（歌太短）时取 0。
+
+- `songId`：音频条目（`audio.wav` 或 `audio.mp3`）全部字节的 SHA-1 十六进制串的前 16 个字符。同一 `songId` 再次导入时覆盖旧数据（本曲偏移和首次导入时间保留）；如果三张谱面的内容与已保存的不完全相同（比较 `JSON.stringify(charts)`），同时删除这首歌的全部成绩记录，导入完成的提示改为"已更新《歌名》，谱面有变化，旧成绩已清除"。
 - 歌曲包不含生成时间，保证同样的输入和种子生成的文件逐字节相同。
 
 ## 5. 时间轴与偏移
@@ -208,6 +222,14 @@ visualTime(now)  = engineSongTime(performance.now()) − (audioOffsetMs + songOf
 - 判定只使用输入事件自带的 `event.timeStamp`，**不得**使用处理事件时的 `performance.now()`，也不得等到下一帧再取时间。若 `event.timeStamp ≤ 0` 或与 `performance.now()` 相差超过 250 ms，则退回使用 `performance.now()`。
 - 绘制每一帧都由 `visualTime` 直接算出所有物体的位置，不做逐帧累加。
 - `audioOffsetMs` 的默认值：外放 30，蓝牙 180。
+
+**解码延迟（仅版本 2 的歌曲包）。** 每次解码出 AudioBuffer 之后，用 `measureLead`（8.1 的 `sync.js`）量出 `leadSec`：这台设备解码出的音频内容比生成器的基准晚了多少秒（可正可负）。界面层把 `leadSec × 1000` 加到传给 `mountGame` 的 `songOffsetMs` 上，对局模块不需要知道这件事。版本 1 的歌曲包（WAV）没有延迟，`leadSec` 为 0。
+
+`measureLead` 的算法：
+1. 记 `R` 为 AudioBuffer 的采样率（可能是 44100，也可能是 48000 等），`h = 1 / sync.rate`，`N = sync.count`，`t0 = sync.startSec`。`mono` 为各声道的平均，缓冲区范围之外的采样视为 0。`C(x)` 为 `mono` 的前缀和（`C(k)` = 前 `k` 个采样之和）在实数下标 `x` 处的线性插值。
+2. 对候选延迟 `ℓ = −0.150, −0.14975, …, +0.150`（步长 0.00025 秒，共 1201 个）：`cand[i] = C((t0 + ℓ + (i+1)·h)·R) − C((t0 + ℓ + i·h)·R)`，`i = 0 … N−1`。得分 = `cand` 与 `ref` 的皮尔逊相关系数（任一方方差为 0 时得分为 0）。
+3. 取得分最高的 `ℓ`（相同时取绝对值较小的）。最高得分 ≥ 0.6 时 `leadSec = ℓ`、`ok = true`；否则 `leadSec = 0`、`ok = false`。
+4. 实现时只需要对 `[t0 − 0.2, t0 + N·h + 0.2]` 这一段计算前缀和，不要对整首歌求和。
 
 ## 6. 判定规则
 
@@ -361,8 +383,20 @@ createScore(noteCount, shield = 0)
 ```js
 parsePack(arrayBuffer)
 // → {manifest, audio: ArrayBuffer, charts: {easy, normal, hard}}
-// audio 是 audio.wav 的原始字节；charts 的三个值是已 JSON.parse 的对象（未校验）
+// audio 是音频条目（audio.wav 或 audio.mp3）的原始字节；charts 的三个值是已 JSON.parse 的对象（未校验）
+// 清单 formatVersion 为 1 时音频条目必须叫 audio.wav；为 2 时必须叫 audio.mp3，且 manifest.audio 必须符合第 4 节
+// （entry 为 "audio.mp3"，codec 为 "mp3"，sync.rate 为 5512.5，sync.count 为 4096，sync.startSec 为非负有限数，
+//   sync.data 是 base64 字符串且解码后恰好 8192 字节）
 // 格式错误时抛出 Error，message 为中文
+```
+
+`sync.js`：
+
+```js
+decodeSync(sync)            // → Int16Array（长度 sync.count），把 manifest.audio.sync.data 解成参考序列
+measureLead(channels, sampleRate, sync)
+// channels：Float32Array 的数组（各声道的采样）；sync：manifest.audio.sync
+// → {leadSec, score, ok}，算法见第 5 节"解码延迟"
 ```
 
 ### 8.2 `app/js/game/index.js`（节点 N3）
@@ -466,7 +500,7 @@ mountCalibration(container, {
 | 仓库 | 主键 | 内容 |
 |---|---|---|
 | `songs` | `songId` | `{songId, manifest, charts: {easy, normal, hard}, songOffsetMs, importedAt}` |
-| `audio` | `songId` | `{songId, wav: ArrayBuffer}`（存 ArrayBuffer 而不是 Blob，避开部分 WebKit 版本在 IndexedDB 里存 Blob 的缺陷） |
+| `audio` | `songId` | `{songId, wav: ArrayBuffer}`（字段名沿用 `wav`，内容是音频条目的原始字节，可能是 WAV 也可能是 MP3）（存 ArrayBuffer 而不是 Blob，避开部分 WebKit 版本在 IndexedDB 里存 Blob 的缺陷） |
 | `scores` | 自增 | `{songId, difficulty, result, playedAt}`，并建索引 `bySong`（`[songId, difficulty]`） |
 
 设置存在 `localStorage` 的键 `luoyin.settings` 里（一个 JSON 对象）。启动时调用一次 `navigator.storage.persist()`（若存在）。
@@ -499,11 +533,17 @@ mountCalibration(container, {
 ```
 python -m chartgen INPUT_AUDIO --title 歌名 --artist 作者 --out 输出.luoyin [--seed 20261220] [--debug-dir 目录]
                    [--section-bars 小节数] [--section-start 秒]
+                   [--audio mp3|wav] [--audio-quality 0-9]
 ```
 
 处理流程（参数如下，不得自行更换算法路线；确有必要调整数值时在报告里说明）：
 
-**A. 解码。** 用 `ffmpeg` 把输入转成 44100 Hz、双声道、16 位 PCM 的 WAV（加 `-map_metadata -1 -fflags +bitexact -flags:a +bitexact`，保证输出逐字节稳定）。这个 WAV 原样放进歌曲包；分析用它的单声道混音。
+**A. 音频。** 由 `--audio` 决定：
+
+- `--audio mp3`（默认）：用 `ffmpeg` 把输入编码成 MP3（`-map 0:a:0 -map_metadata -1 -fflags +bitexact -flags:a +bitexact -ar 44100 -ac 2 -c:a libmp3lame -q:a Q -id3v2_version 0 -write_xing 0`，`Q` 由 `--audio-quality` 给出，0 到 9 的整数，默认 4，约 165 kbps）。这个 MP3 原样放进歌曲包（条目 `audio.mp3`，清单版本 2）。然后再用 `ffmpeg` 把这个 MP3 解码成 44100 Hz、双声道、16 位 PCM——之后的所有分析、谱面时刻、`durationSec` 和对齐参考（第 4 节 `audio.sync`）都以这次解码的结果为准，不得使用原始输入的采样。
+- `--audio wav`：与以前相同，用 `ffmpeg` 把输入转成 44100 Hz、双声道、16 位 PCM 的 WAV（加 `-map_metadata -1 -fflags +bitexact -flags:a +bitexact`），原样放进歌曲包（条目 `audio.wav`，清单版本 1，没有 `audio` 字段）。
+
+分析用解码结果的单声道混音（左右声道的平均）。
 
 **B. 节拍。**
 
@@ -512,7 +552,7 @@ python -m chartgen INPUT_AUDIO --title 歌名 --artist 作者 --out 输出.luoyi
 3. 粗相位：在 [0, 一拍) 内以 1 ms 为步长搜索，使起音强度曲线在各拍位置上的取值之和最大。粗相位只作为下一步的搜索起点，它可能有几十毫秒的系统误差。
 4. 精细起音曲线：分三个频带（低于 200 Hz、200 到 2000 Hz、高于 2000 Hz）计算能量包络（10 ms 汉宁窗，步长 1 ms），取 `log(1e−6 + E)` 的一阶差分并做半波整流，三个频带相加。曲线上第 k 个点对应的时刻必须是该包络窗口的中心时刻。
 5. 精修相位：把精细起音曲线按一拍周期 P 折叠叠加（1 ms 一格，再做 5 ms 滑动平均），在粗相位的 ±P/4 范围内找峰值（抛物线插值），得到相位 φ1。
-6. 逐窗测量：以 (φ1, P) 为网格，每 16 拍一个窗口（首尾相接，不重叠）。对每个窗口，只用窗口内的精细起音曲线按同样方法折叠，在 ±P/4 范围内找峰值，得到该窗口的偏移 δ（峰值位置减去网格位置，秒）和显著度 ρ（峰值 ÷ 折叠曲线的平均值）。ρ ≥ 2.0 的窗口为"可靠窗口"。可靠窗口少于 4 个时，跳过第 7 步，直接采用恒定网格 (φ1, P)，模式记为 `constant`。
+6. 逐窗测量：以 (φ1, P) 为网格，每 16 拍一个窗口（首尾相接，不重叠）。对每个窗口，只用窗口内的精细起音曲线按同样方法折叠，在 ±P/4 范围内找峰值，得到该窗口的偏移 δ（峰值位置减去网格位置，秒）和显著度 ρ（峰值 ÷ 折叠曲线的平均值）。搜索范围从 0.4.0 起收窄为 ±min(P/4, 0.060 秒)，搜索中心是上一个可靠窗口的累计偏移（第一个窗口为 0）：范围太宽时，切分节奏较强的段落会把十六分音符位置（P/4 处）误认成拍点，之后的网格整体错位。ρ ≥ 2.0、并且峰值不在搜索范围的两个端点上（即它是范围内部的一个真正的极大值）的窗口为"可靠窗口"；只有可靠窗口才更新累计偏移。可靠窗口少于 4 个时，跳过第 7 步，直接采用恒定网格 (φ1, P)，模式记为 `constant`。
 7. 线性修正：对可靠窗口的 (窗口中心时刻 c, δ) 做 Theil–Sen 直线拟合：斜率 b 为所有窗口对的两点斜率的中位数，截距 a 为 `δ − b·c` 的中位数。修正后的周期 `P' = P·(1 + b)`，相位 `φ' = φ1·(1 + b) + a`，最终 BPM = 60 / P'。这一步用来消除速度估计的微小误差（万分之一的速度误差在 5 分钟里会累积成 30 ms）。
 8. 模式判断：残差 `r = δ − (a + b·c)`（只看可靠窗口）。若 `|r|` 的中位数 ≤ 8 ms 且第 90 百分位 ≤ 20 ms，模式为 `constant`，拍点 = `φ' + i·P'`。否则模式为 `piecewise`，拍点 = 恒定网格 `φ' + i·P'` 加上残差在各可靠窗口中心之间的线性插值（首个可靠窗口之前、末个可靠窗口之后保持边缘值）。把 φ' 对 P' 取模到 [0, P')，`firstBeatSec` 就是这个值。`manifest.json` 里的 `bpm` 保留 2 位小数。
 9. 小节相位：假定 4/4 拍。在 4 种相位中，选择使"拍位置上的低频带（低于 200 Hz）起音强度之和"最大的那一种作为每小节第 1 拍。

@@ -1,3 +1,4 @@
+import { measureLead } from './core/sync.js';
 import { decodeAudio, mountCalibration, mountGame, unlockAudio } from './game/index.js';
 import * as db from './store/db.js';
 import { importPackBuffer } from './store/importer.js';
@@ -16,6 +17,7 @@ const params = new URLSearchParams(location.search);
 const fakeClock = params.get('fakeclock') === '1';
 const mode = params.get('autoplay');
 const autoplay = mode === 'gold' || mode === 'mixed' ? mode : null;
+const syncWarnings = new Set();
 let current, cached, storage, settings, waitingWorker, opening;
 
 const updateBanner = button('有新版本，点这里更新', () => {
@@ -128,30 +130,51 @@ function play(song, difficulty) {
   start(song, difficulty, ready);
 }
 
+async function loadAudio({ songId, manifest }) {
+  if (cached?.songId === songId) return cached;
+  cached = null;
+  const audio = await db.getAudio(songId);
+  if (!audio) throw new Error('音频解码失败');
+  const buffer = await decodeAudio(audio);
+  const sync = manifest.audio?.sync;
+  let alignment = { leadSec: 0, score: 1, ok: true };
+  if (manifest.formatVersion === 2 && sync) {
+    const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
+    alignment = measureLead(channels, buffer.sampleRate, sync);
+  }
+  cached = { songId, buffer, ...alignment };
+  window.__luoyinSync = { songId, ...alignment, sampleRate: buffer.sampleRate };
+  return cached;
+}
+
 async function start(song, difficulty, ready) {
   clear();
-  app.append(group('status', '正在载入…'));
-  const { songId } = song;
-  let audioBuffer = null;
   if (fakeClock) {
     ready.catch(() => {});
-  } else {
-    try {
-      await ready;
-      if (cached?.songId !== songId) {
-        cached = null;
-        const wav = await db.getAudio(songId);
-        if (!wav) throw new Error('音频解码失败');
-        cached = { songId, buffer: await decodeAudio(wav) };
-      }
-      audioBuffer = cached.buffer;
-    } catch {
-      app.replaceChildren(group('status', '音频解码失败', button('返回', () => showDetail(songId))));
-      return;
-    }
+    runGame(song, difficulty, null, 0);
+    return;
+  }
+  app.append(group('status', '正在载入…'));
+  const { songId } = song;
+  let decoded;
+  try {
+    await ready;
+    decoded = await loadAudio(song);
+  } catch {
+    app.replaceChildren(group('status', '音频解码失败', button('返回', () => showDetail(songId))));
+    return;
   }
   app.replaceChildren();
-  runGame(song, difficulty, audioBuffer);
+  const launch = () => runGame(song, difficulty, decoded.buffer, decoded.leadSec);
+  if (!decoded.ok && !syncWarnings.has(songId)) {
+    syncWarnings.add(songId);
+    showDialog(app, {
+      message: '这首歌的音频对齐没有成功，卡点可能有偏差。可以在歌曲页用"本曲偏移"手动调整。',
+      buttons: [{ label: '知道了', kind: 'primary', onClick: launch }],
+    });
+    return;
+  }
+  launch();
 }
 
 async function requestWakeLock() {
@@ -172,12 +195,12 @@ function measureSafeAreaTop() {
   return Number.isFinite(height) ? height : 0;
 }
 
-function runGame(song, difficulty, audioBuffer) {
+function runGame(song, difficulty, audioBuffer, leadSec) {
   const { title, artist, durationSec } = song.manifest;
   const options = {
     audioBuffer, chart: song.charts[difficulty], meta: { title, artist, durationSec },
     settings: {
-      audioOffsetMs: currentAudioOffset(settings), songOffsetMs: song.songOffsetMs,
+      audioOffsetMs: currentAudioOffset(settings), songOffsetMs: song.songOffsetMs + leadSec * 1000,
       visualOffsetMs: settings.visualOffsetMs, hitSound: effectiveHitSound(settings),
       showEarlyLate: settings.showEarlyLate, missShield: settings.missShield,
       topInsetPx: measureSafeAreaTop() + settings.topMarginPx,

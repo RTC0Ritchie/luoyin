@@ -18,6 +18,7 @@ from chartgen.beats import build_grid, track_beats
 from chartgen.decode import decode
 from chartgen.pack import read_pack
 from chartgen.sections import section_bounds
+from chartgen.sync import make_sync
 from chartgen.validate import validate_chart
 
 
@@ -71,6 +72,13 @@ def path_samples(note):
     return np.column_stack([np.interp(distances, arc, axis) for axis in path.T])
 
 
+def audio_entry(path):
+    with path.open("rb") as stream:
+        stream.seek(12)
+        size = int.from_bytes(stream.read(4), "little")
+        return json.loads(stream.read(size))["entries"][1]["name"]
+
+
 class GenerationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -85,7 +93,18 @@ class GenerationTests(unittest.TestCase):
         cls.rhythm = track_beats(mono)
         cls.grid = build_grid(mono, cls.rhythm)
         cls.output = cls.root / "first.luoyin"
-        cls.manifest, cls.charts, cls.mode = generate(cls.source, "测试曲", "合成", cls.output)
+        cls.manifest, cls.charts, cls.mode = generate(
+            cls.source, "测试曲", "合成", cls.output, debug_dir=cls.root / "mp3_debug",
+        )
+        cls.wav_output = cls.root / "sections.luoyin"
+        subprocess.run(
+            [sys.executable, "-m", "chartgen", str(cls.source), "--title", "测试曲",
+             "--artist", "合成", "--out", str(cls.wav_output), "--audio", "wav",
+             "--debug-dir", str(cls.root / "wav_debug"), "--section-bars", "4",
+             "--section-start", "0"],
+            capture_output=True, text=True, check=True,
+        )
+        cls.wav_packet = read_pack(cls.wav_output)
 
     def test_120_bpm_and_downbeat(self):
         rhythm = self.rhythm
@@ -109,21 +128,34 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(rhythm.mode, "constant")
         self.assertLessEqual(abs(rhythm.beats[0] % 0.600 - 0.322), 0.004)
 
-    def test_continuous_tempo_change(self):
-        source = self.root / "tempo_change.wav"
-        times = np.r_[np.arange(0, 100, 60 / 120), np.arange(100, 200, 60 / 121)]
+    def _tempo_change(self, second_bpm):
+        source = self.root / f"tempo_change_{second_bpm}.wav"
+        times = np.r_[np.arange(0, 100, 60 / 120), np.arange(100, 200, 60 / second_bpm)]
         synthesize_pulses(source, times, 200)
         _, mono = decode(source)
         rhythm = track_beats(mono)
-        self.assertEqual(rhythm.mode, "piecewise")
         errors = np.min(abs(rhythm.beats[:, None] - times), axis=1)
+        return rhythm, errors
+
+    def test_continuous_tempo_change(self):
+        # 后半段每 16 拍漂移约 33 ms，在逐窗搜索半径内。
+        rhythm, errors = self._tempo_change(120.5)
+        self.assertEqual(rhythm.mode, "piecewise")
         self.assertGreaterEqual(np.mean(errors <= 0.015), 0.90)
+
+    def test_tempo_change_beyond_window_radius(self):
+        # 121 BPM 段每 16 拍漂移约 65 ms，超过 60 ms，端点峰不能参与拟合。
+        rhythm, errors = self._tempo_change(121)
+        self.assertEqual(rhythm.mode, "piecewise")
+        self.assertLess(rhythm.reliable_windows, rhythm.total_windows)
+        self.assertGreaterEqual(np.mean(errors[rhythm.beats < 100] <= 0.015), 0.90)
 
     def test_charts_on_grid(self):
         counts = []
         approach = {"easy": 900, "normal": 800, "hard": 700}
         for d in DIFFICULTIES:
-            chart = self.charts[d]
+            # WAV 保留合成信号的原始时间零点。
+            chart = self.wav_packet["charts"][d]
             notes = chart["notes"]
             with self.subTest(difficulty=d):
                 self.assertEqual(validate_chart(chart), [])
@@ -155,47 +187,76 @@ class GenerationTests(unittest.TestCase):
         })
         self.assertEqual(self.output.read_bytes(), second.read_bytes())
 
-    def test_invalid_section_bars(self):
+    def test_invalid_options(self):
         out = self.root / "invalid.luoyin"
-        for size in ("0", "65"):
-            with self.subTest(size=size):
+        for option, value in (("--section-bars", "0"), ("--section-bars", "65"),
+                              ("--audio-quality", "10"), ("--audio", "ogg")):
+            with self.subTest(option=option, value=value):
                 result = subprocess.run(
                     [sys.executable, "-m", "chartgen", str(self.source), "--title", "测试曲",
-                     "--artist", "合成", "--out", str(out), "--section-bars", size],
+                     "--artist", "合成", "--out", str(out), option, value],
                     capture_output=True, text=True,
                 )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("--section-bars", result.stderr)
+                self.assertIn(option, result.stderr)
                 self.assertFalse(out.exists())
 
     def test_section_options_and_report(self):
-        out = self.root / "sections.luoyin"
-        debug = self.root / "debug"
-        subprocess.run(
-            [sys.executable, "-m", "chartgen", str(self.source), "--title", "测试曲",
-             "--artist", "合成", "--out", str(out), "--debug-dir", str(debug),
-             "--section-bars", "4", "--section-start", "0"],
-            capture_output=True, text=True, check=True,
-        )
-        report = json.loads((debug / "report.json").read_text(encoding="utf-8"))
+        report = json.loads((self.root / "wav_debug" / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["audio"], "wav")
+        self.assertEqual(report["audioBytes"], len(self.wav))
+        self.assertNotIn("syncStartSec", report)
         self.assertEqual(report["sectionBars"], 4)
         bars = self.grid.times[::16]
         phase = int(np.argmin(abs(bars))) % 4
         self.assertEqual(report["sectionPhase"], phase)
         active = np.flatnonzero(self.grid.intensity >= 0)
         bounds = section_bounds(int(active[0]), int(active[-1]) + 1, 4, phase)
-        self.assertEqual(report["sectionStarts"], [round(float(bars[b]), 3) for b in bounds[:-1]])
-        for d, chart in read_pack(out)["charts"].items():
+        self.assertEqual(report["sectionStarts"],
+                         [round(max(0.0, float(bars[b])), 3) for b in bounds[:-1]])
+        for d, chart in self.wav_packet["charts"].items():
             stats = report["charts"][d]
             self.assertEqual(stats["groups"], max(n["group"] for n in chart["notes"]))
             self.assertEqual(stats["maxLabel"], max(n["label"] for n in chart["notes"]))
 
-    def test_pack_round_trip(self):
+    def test_mp3_pack_round_trip(self):
         packet = read_pack(self.output)
+        self.assertEqual(audio_entry(self.output), "audio.mp3")
         self.assertEqual(packet["manifest"], self.manifest)
         self.assertEqual(packet["charts"], self.charts)
+        for d in DIFFICULTIES:
+            self.assertEqual(validate_chart(packet["charts"][d]), [])
+        manifest = packet["manifest"]
+        audio = packet["audio"]
+        self.assertEqual(manifest["formatVersion"], 2)
+        self.assertEqual(manifest["audio"]["entry"], "audio.mp3")
+        self.assertEqual(manifest["audio"]["codec"], "mp3")
+        self.assertEqual(manifest["songId"], hashlib.sha1(audio).hexdigest()[:16])
+        fields = list(manifest)
+        i = fields.index("audio")
+        self.assertEqual(fields[i - 1:i + 2], ["channels", "audio", "generator"])
+        decoded = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-ar", "44100",
+             "-ac", "2", "-f", "s16le", "pipe:1"],
+            input=audio, capture_output=True, check=True,
+        )
+        samples = np.frombuffer(decoded.stdout, dtype="<i2").reshape(-1, 2)
+        self.assertLess(abs(len(samples) / SAMPLE_RATE - manifest["durationSec"]), 0.001)
+        mono = samples.astype(np.float32).mean(axis=1) / 32768
+        self.assertEqual(manifest["audio"]["sync"], make_sync(mono))
+        report = json.loads((self.root / "mp3_debug" / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["audio"], "mp3")
+        self.assertEqual(report["audioBytes"], len(audio))
+        self.assertEqual(report["syncStartSec"], manifest["audio"]["sync"]["startSec"])
+        self.assertTrue(all(start >= 0 for start in report["sectionStarts"]))
+
+    def test_wav_pack_round_trip(self):
+        packet = self.wav_packet
+        self.assertEqual(audio_entry(self.wav_output), "audio.wav")
+        self.assertEqual(packet["manifest"]["formatVersion"], 1)
+        self.assertNotIn("audio", packet["manifest"])
         self.assertEqual(packet["audio"], self.wav)
-        self.assertEqual(self.manifest["songId"], hashlib.sha1(self.wav).hexdigest()[:16])
+        self.assertEqual(packet["manifest"]["songId"], hashlib.sha1(self.wav).hexdigest()[:16])
         info = sf.info(BytesIO(packet["audio"]))
         self.assertEqual((info.format, info.subtype, info.samplerate, info.channels),
                          ("WAV", "PCM_16", 44100, 2))

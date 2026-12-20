@@ -1,4 +1,4 @@
-"""落音 v1 歌曲包的二进制读写。"""
+"""落音歌曲包的二进制读写。"""
 
 import hashlib
 import json
@@ -9,18 +9,30 @@ from . import DIFFICULTIES, SAMPLE_RATE
 
 _PREFIX = struct.Struct("<8sII")
 _MAGIC = b"LUOYINPK"
-_NAMES = ("manifest.json", "audio.wav", *(f"chart_{d}.json" for d in DIFFICULTIES))
+_CHART_NAMES = tuple(f"chart_{d}.json" for d in DIFFICULTIES)
+
+
+def _audio_name(manifest):
+    version = manifest.get("formatVersion")
+    if version == 1:
+        return "audio.wav"
+    if version == 2:
+        return "audio.mp3"
+    raise ValueError("歌曲包清单版本不正确")
 
 
 def json_bytes(obj) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def make_manifest(wav, title, artist, duration, bpm, first_beat, seed, charts):
+def make_manifest(audio, title, artist, duration, bpm, first_beat, seed, charts, *, sync=None):
+    audio_info = {}
+    if sync is not None:
+        audio_info["audio"] = {"entry": "audio.mp3", "codec": "mp3", "sync": sync}
     return {
         "format": "luoyin-pack",
-        "formatVersion": 1,
-        "songId": hashlib.sha1(wav).hexdigest()[:16],
+        "formatVersion": 2 if sync is not None else 1,
+        "songId": hashlib.sha1(audio).hexdigest()[:16],
         "title": title,
         "artist": artist,
         "durationSec": round(duration, 3),
@@ -28,6 +40,7 @@ def make_manifest(wav, title, artist, duration, bpm, first_beat, seed, charts):
         "firstBeatSec": round(first_beat, 3),
         "sampleRate": SAMPLE_RATE,
         "channels": 2,
+        **audio_info,
         "generator": {"name": "luoyin-chartgen", "version": "1.0.0", "seed": seed},
         "charts": {
             d: {
@@ -41,10 +54,11 @@ def make_manifest(wav, title, artist, duration, bpm, first_beat, seed, charts):
 
 
 def write_pack(path, manifest, audio, charts):
+    names = ("manifest.json", _audio_name(manifest), *_CHART_NAMES)
     data = (json_bytes(manifest), audio, *(json_bytes(charts[d]) for d in DIFFICULTIES))
     entries = []
     offset = 0
-    for name, block in zip(_NAMES, data):
+    for name, block in zip(names, data):
         entries.append({"name": name, "offset": offset, "length": len(block)})
         offset += len(block)
     header = json_bytes({"entries": entries})
@@ -65,11 +79,12 @@ def read_pack(path):
             raise ValueError("歌曲包标识或版本不正确")
         header = json.loads(stream.read(size).decode("utf-8"))
         entries = header.get("entries") if isinstance(header, dict) else None
-        if not isinstance(entries, list) or len(entries) != len(_NAMES):
+        if not isinstance(entries, list) or len(entries) != 2 + len(_CHART_NAMES):
             raise ValueError("歌曲包条目数量不正确")
-        data = {}
         offset = 0
-        for name, entry in zip(_NAMES, entries):
+
+        def read_entry(entry, name):
+            nonlocal offset
             if not isinstance(entry, dict) or entry.get("name") != name or entry.get("offset") != offset:
                 raise ValueError(f"歌曲包条目 {name} 的名称或位置不正确")
             length = entry.get("length")
@@ -78,12 +93,15 @@ def read_pack(path):
             block = stream.read(length)
             if len(block) != length:
                 raise ValueError(f"歌曲包条目 {name} 不完整")
-            data[name] = block if name == "audio.wav" else json.loads(block.decode("utf-8"))
             offset += length
+            return block
+
+        manifest = json.loads(read_entry(entries[0], "manifest.json").decode("utf-8"))
+        audio = read_entry(entries[1], _audio_name(manifest))
+        charts = {
+            d: json.loads(read_entry(entry, name).decode("utf-8"))
+            for d, entry, name in zip(DIFFICULTIES, entries[2:], _CHART_NAMES)
+        }
         if stream.read(1):
             raise ValueError("歌曲包末尾存在多余数据")
-    return {
-        "manifest": data["manifest.json"],
-        "audio": data["audio.wav"],
-        "charts": {d: data[f"chart_{d}.json"] for d in DIFFICULTIES},
-    }
+    return {"manifest": manifest, "audio": audio, "charts": charts}
