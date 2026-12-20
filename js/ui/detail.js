@@ -56,6 +56,10 @@ export function mount(container, ctx) {
     );
     const choices = group('difficulties',
       ...difficulties.map(key => difficultyButton(key, song, best[key], ctx)));
+    const { missShield } = ctx.settings;
+    if (missShield > 0) {
+      choices.append(el('p', 'shield-note', `失误抵免：每局 ${missShield} 次（可在设置里修改）`));
+    }
     const offset = stepper('本曲偏移', songOffsetMs, 100, value => {
       song.songOffsetMs = value;
       db.setSongOffset(songId, value).catch(report);

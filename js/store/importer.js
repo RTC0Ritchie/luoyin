@@ -1,6 +1,6 @@
 import { parsePack } from '../core/pack.js';
 import { validateChart } from '../core/chart.js';
-import { getSong, putSong } from './db.js';
+import { clearScores, getSong, putSong } from './db.js';
 
 export async function importPackBuffer(arrayBuffer, onSaving = null) {
   let pack;
@@ -17,6 +17,8 @@ export async function importPackBuffer(arrayBuffer, onSaving = null) {
   }
   const { songId, title } = manifest;
   const previous = await getSong(songId);
+  const replaced = previous !== null;
+  const chartsChanged = replaced && JSON.stringify(previous.charts) !== JSON.stringify(charts);
   const record = {
     songId, manifest, charts,
     songOffsetMs: previous?.songOffsetMs ?? 0,
@@ -25,5 +27,6 @@ export async function importPackBuffer(arrayBuffer, onSaving = null) {
   if (onSaving) await onSaving();
   // parsePack 已用 ArrayBuffer.slice 独立复制 WAV 段。
   await putSong(record, audio);
-  return { songId, title, replaced: previous !== null };
+  if (chartsChanged) await clearScores(songId);
+  return { songId, title, replaced, chartsChanged };
 }

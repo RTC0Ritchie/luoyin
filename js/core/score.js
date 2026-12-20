@@ -25,10 +25,12 @@ function ratingFor({ gold, great, miss }, noteCount) {
 
 /**
  * @param {number} noteCount 谱面音符数，不含节拍点。
+ * @param {number} [shield=0] 本局可抵免的失误次数。
  * @returns {object} 计分器，提供 apply、tick、snapshot 和 result 方法。
  */
-export function createScore(noteCount) {
+export function createScore(noteCount, shield = 0) {
   const counts = { gold: 0, perfect: 0, great: 0, miss: 0 };
+  let shieldLeft = shield;
   let score = 0;
   let combo = 0;
   let maxCombo = 0;
@@ -37,18 +39,18 @@ export function createScore(noteCount) {
   let feverGauge = 0;
   let feverUntil = null;
   let now = 0;
+  let headHits = 0;
   let meanErrMs = 0;
   let squaredDeviations = 0;
   let earlyCount = 0;
   let lateCount = 0;
 
-  function recordHit(result, errMs) {
-    counts[result]++;
+  function recordError(errMs) {
+    headHits++;
     if (errMs < 0) earlyCount++;
     if (errMs > 0) lateCount++;
-    const hits = counts.gold + counts.perfect + counts.great;
     const diff = errMs - meanErrMs;
-    meanErrMs += diff / hits;
+    meanErrMs += diff / headHits;
     squaredDeviations += diff * (errMs - meanErrMs);
   }
 
@@ -66,9 +68,15 @@ export function createScore(noteCount) {
   function apply(event) {
     let feverEnded = advanceTime(event.time);
     let feverStarted = false;
+    let shielded = false;
     let base = 0;
     if (event.kind === 'head' || event.kind === 'tick') {
-      const outcome = event.kind === 'head' ? event.result : (event.ok ? 'tick' : 'miss');
+      let outcome = event.kind === 'head' ? event.result : (event.ok ? 'tick' : 'miss');
+      if (outcome === 'miss' && shieldLeft > 0) {
+        shieldLeft--;
+        shielded = true;
+        outcome = 'great';
+      }
       if (outcome === 'miss') {
         counts.miss++;
         combo = 0;
@@ -79,8 +87,12 @@ export function createScore(noteCount) {
           feverGauge = Math.max(0, feverGauge - 10);
         }
       } else {
-        if (outcome === 'tick') tickOk++;
-        else recordHit(outcome, event.errMs);
+        if (outcome === 'tick') {
+          tickOk++;
+        } else {
+          counts[outcome]++;
+          if (!shielded) recordError(event.errMs);
+        }
         base = POINTS[outcome];
         combo++;
         maxCombo = Math.max(maxCombo, combo);
@@ -99,7 +111,10 @@ export function createScore(noteCount) {
     const feverActive = feverUntil !== null;
     const scoreDelta = Math.floor(base * multiplier) * (feverActive ? 2 : 1);
     score += scoreDelta;
-    return { scoreDelta, combo, multiplier, feverActive, feverStarted, feverEnded, feverGauge };
+    return {
+      scoreDelta, combo, multiplier, feverActive, feverStarted, feverEnded, feverGauge,
+      shielded, shieldLeft,
+    };
   }
 
   function tick(songTime) {
@@ -110,17 +125,17 @@ export function createScore(noteCount) {
   function snapshot() {
     return {
       score, combo, maxCombo, feverActive: feverUntil !== null,
-      feverGauge, feverRemainingSec: remaining(),
+      feverGauge, feverRemainingSec: remaining(), shieldLeft,
     };
   }
 
   function result() {
-    const hits = counts.gold + counts.perfect + counts.great;
+    const shieldUsed = shield - shieldLeft;
     return {
-      score, rating: ratingFor(counts, noteCount), fullCombo: counts.miss === 0,
+      score, rating: ratingFor(counts, noteCount), fullCombo: counts.miss === 0 && shieldUsed === 0,
       maxCombo, noteCount, counts: { ...counts }, tickOk, feverCount, meanErrMs,
-      stdErrMs: hits ? Math.sqrt(squaredDeviations / hits) : 0,
-      earlyCount, lateCount,
+      stdErrMs: headHits ? Math.sqrt(squaredDeviations / headHits) : 0,
+      earlyCount, lateCount, shieldTotal: shield, shieldUsed,
     };
   }
 
