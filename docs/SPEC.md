@@ -1,0 +1,557 @@
+# 落音（Luoyin）规格说明 v1
+
+本文件是唯一的权威规格。实现与本文件不一致时，以本文件为准。任何人（包括自动化代理）不得自行修改本文件；发现矛盾或无法实现之处，按最保守的方式实现，并在交付报告的"偏离与疑问"一节写明。
+
+落音是一款原创的触屏节奏游戏：屏幕上出现带序号的目标圈，一个光球飞向目标圈，球与圈重合的瞬间按下。三种音符：点按（tap）、长按（hold）、滑动（slide）。运行环境是 iPad Safari 的主屏幕网页 App（PWA），可离线。
+
+## 0. 总则
+
+- 语言：界面文案一律简体中文。代码注释用中文或英文均可。
+- 技术：浏览器端只用原生 JavaScript（ES2020 模块）、Canvas 2D、Web Audio、Pointer Events、IndexedDB、Service Worker。**不使用任何第三方库、框架、打包器、CDN、网络字体**。`app/` 目录就是可直接部署的静态站点，不存在构建步骤。
+- 谱面生成工具用 Python 3（只允许 numpy、scipy、soundfile、librosa 和标准库），解码调用系统的 `ffmpeg`。
+- 目标设备：iPad Air 5，iPadOS 27，屏幕刷新率 60 Hz，横屏。必须同时能在桌面 Firefox / Chrome 里用鼠标运行（便于测试）。
+- 时间单位：秒（浮点数），除非字段名以 `Ms` 结尾（毫秒）。
+- 原创性：不得出现任何第三方游戏的名称、素材、文案。所有图形由代码绘制，不使用外部图片（图标除外，图标也由脚本生成）。
+- 歌曲、歌曲包、调试音频永远不进入仓库（见 `.gitignore`）。
+
+## 1. 目录与文件归属
+
+```
+luoyin/
+  AGENTS.md              代理通用守则
+  docs/SPEC.md           本文件（只读）
+  app/                   静态站点根目录
+    index.html
+    manifest.webmanifest
+    sw.js
+    icons/
+    css/app.css
+    js/main.js
+    js/core/             节点 N1：纯逻辑，不触碰 DOM、不使用任何浏览器专有 API
+      constants.js  chart.js  judge.js  score.js  pack.js
+    js/game/             节点 N3：音频时钟、输入、渲染、对局、校准
+      index.js  audio.js  clock.js  input.js  render.js  session.js  calibrate.js
+    js/ui/               节点 N4：各个界面
+    js/store/            节点 N4：IndexedDB 与设置
+    dev/                 开发用自测页面（可部署，但主程序不引用）
+  chartgen/              节点 N2：谱面生成工具（Python 包）
+  tests/
+    core/                N1 的 node 测试
+    fixtures/            测试用的小谱面、小歌曲包（只允许合成音频，文件须小于 300 KB）
+```
+
+每个节点只能创建和修改属于自己的路径。需要别的节点的东西时，只能按第 8 节的接口调用。
+
+## 2. 坐标系与屏幕适配
+
+- 逻辑演奏场：宽 `FIELD_W = 1200`，高 `FIELD_H = 840`，单位记作 u。原点在左上角，x 向右，y 向下。
+- 适配：`scale = min(viewW / 1200, viewH / 840)`，演奏场等比缩放后在可视区域内水平、垂直居中。背景铺满整个屏幕。触点坐标用同一变换的逆变换换算回逻辑坐标。
+- Canvas 位图尺寸 = CSS 尺寸 × `min(devicePixelRatio, 2)`。
+- 角度：度，屏幕坐标系下 0° 指向右，90° 指向下，范围 [0, 360)。
+
+区域（逻辑坐标）：
+
+| 名称 | 范围 | 用途 |
+|---|---|---|
+| 状态栏区 | y ∈ [0, 110] | 进度条、暂停键、能量条、分数、连击 |
+| 圈心区 | x ∈ [130, 1070]，y ∈ [210, 740] | 所有音符的 (x, y) 必须在此范围内 |
+| 路径区 | x ∈ [70, 1130]，y ∈ [160, 790] | 长按轨迹、滑动轨道的所有顶点必须在此范围内 |
+
+尺寸常量（`app/js/core/constants.js` 必须逐一导出，名字和数值如下）：
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `FIELD_W`, `FIELD_H` | 1200, 840 | 演奏场尺寸 |
+| `RING_R` | 70 | 目标圈外半径 |
+| `BALL_R_START`, `BALL_R_END` | 14, 58 | 光球起飞和到达时的半径 |
+| `APPROACH_DIST` | 380 | 光球起点到圈心的距离 |
+| `APPROACH_BOW` | 22 | 光球轨迹的最大横向弯曲 |
+| `HIT_R` | 100 | 按下时触点到圈心的最大距离 |
+| `HOLD_KEEP_R` | 130 | 长按期间触点到圈心的最大距离 |
+| `SLIDE_KEEP_R` | 140 | 滑动期间触点到轨道期望点的最大距离 |
+| `SLIDE_END_R` | 40 | 滑动轨道终点小圆的半径 |
+| `WINDOW_GOLD_MS` | 35 | 绝佳判定半窗 |
+| `WINDOW_PERFECT_MS` | 70 | 完美判定半窗 |
+| `WINDOW_GREAT_MS` | 120 | 不错判定半窗（也是能命中的最大误差） |
+| `SETTLE_MS` | 50 | 结算缓冲：超过"应判时刻 + 50 ms"才最终判定错过或结算节拍点 |
+| `LEAD_IN_SEC` | 2.0 | 开局后音频开始前的预备时间 |
+| `FEVER_THRESHOLD` | 250 | 共鸣能量阈值 |
+| `FEVER_DURATION_SEC` | 20.0 | 共鸣持续时间 |
+
+## 3. 谱面格式（chart JSON）
+
+一个难度一个 JSON 对象：
+
+```json
+{
+  "formatVersion": 1,
+  "difficulty": "normal",
+  "level": 5,
+  "approachMs": 900,
+  "notes": [
+    {"id": 1, "type": "tap",   "t": 12.345, "x": 350, "y": 400, "dir": 180, "group": 1, "label": 1},
+    {"id": 2, "type": "hold",  "t": 12.945, "x": 650, "y": 485, "dir": 0,   "group": 1, "label": 2,
+     "end": 14.145, "ticks": [13.245, 13.545, 13.845],
+     "path": [[650, 485], [750, 312], [850, 485], [950, 312]]},
+    {"id": 3, "type": "slide", "t": 15.345, "x": 250, "y": 315, "dir": 90,  "group": 1, "label": 3,
+     "end": 15.945, "ticks": [15.645],
+     "path": [[250, 315], [650, 315]]}
+  ]
+}
+```
+
+字段规则（校验器必须逐条检查，违反任何一条即判为不合法）：
+
+1. `formatVersion` 必须等于 1。`difficulty` ∈ {`easy`, `normal`, `hard`}。`level` 为 1 到 10 的整数。
+2. `approachMs`：光球飞行时间，整数，范围 [500, 1500]。生成器固定使用：easy 1100，normal 900，hard 800。
+3. `notes` 非空，按 `t` 升序排列；`id` 从 1 开始连续递增，与数组顺序一致。
+4. `t`：音符头的应击时刻，相对歌曲包内 `audio.wav` 第 0 个采样的秒数，保留 3 位小数，`t ≥ 1.0`。
+5. 任意两个音符头的间隔 ≥ 0.120 秒（不存在同时出现的音符头）。
+6. `x`, `y`：整数，必须在圈心区内。
+7. `dir`：整数，[0, 360)，表示从圈心指向光球起点的方向。光球起点 `S = (x + 380·cos(dir), y + 380·sin(dir))` 必须满足 x ∈ [0, 1200]，y ∈ [110, 840]。
+8. `group`：从 1 开始的整数，随 `notes` 顺序不减，且每次最多加 1。`label`：同一 `group` 内从 1 开始连续递增。`label` 就是画在圈里的序号。
+9. `type` 为 `tap` 时不得出现 `end`、`ticks`、`path`。
+10. `type` 为 `hold` 或 `slide` 时必须有：
+    - `end`：结束时刻，`end ≥ t + 0.300`。
+    - `ticks`：节拍点数组，严格递增，每个都满足 `t < tick < end`，相邻间隔 ≥ 0.150 秒，至少 1 个。
+    - `path`：折线顶点数组，至少 2 个点，`path[0]` 必须等于 `[x, y]`，所有顶点在路径区内（`path[0]` 在圈心区内即可），相邻顶点距离 ≥ 20。
+11. 长音符（hold / slide）存续期间不得有其他音符头：下一个音符的 `t` ≥ 本音符的 `end + 0.150`。
+12. `slide` 的折线总长度 ∈ [250, 800]；`hold` 的折线总长度 ∈ [100, 1600]。
+13. `hold` 的 `path` 只是装饰（显示剩余时长的轨迹）；`slide` 的 `path` 是手指要跟随的轨道。
+
+## 4. 歌曲包格式（`.luoyin` 文件）
+
+一个歌曲包是单个二进制文件，布局如下（整数均为小端）：
+
+| 偏移 | 长度 | 内容 |
+|---|---|---|
+| 0 | 8 | ASCII 魔数 `LUOYINPK` |
+| 8 | 4 | uint32，容器版本，固定为 1 |
+| 12 | 4 | uint32，头部 JSON 的字节长度 H |
+| 16 | H | 头部 JSON（UTF-8，无 BOM） |
+| 16 + H | … | 各条目的数据，按头部列出的顺序首尾相接 |
+
+头部 JSON：
+
+```json
+{"entries": [
+  {"name": "manifest.json",     "offset": 0,   "length": 512},
+  {"name": "audio.wav",         "offset": 512, "length": 46500044},
+  {"name": "chart_easy.json",   "offset": 0,   "length": 0},
+  {"name": "chart_normal.json", "offset": 0,   "length": 0},
+  {"name": "chart_hard.json",   "offset": 0,   "length": 0}
+]}
+```
+
+- `offset` 相对数据区起点（即文件偏移 16 + H）。五个条目必须全部存在，名字固定如上，顺序固定如上。
+- `audio.wav`：RIFF/WAVE，PCM 16 位，44100 Hz，双声道。谱面里的所有时刻都以这个文件的第 0 个采样为零点。之所以用 WAV 而不是 MP3，是因为各解码器对 MP3 的起始延迟处理不同，会让谱面整体偏移几十毫秒。
+- `manifest.json`：
+
+```json
+{
+  "format": "luoyin-pack",
+  "formatVersion": 1,
+  "songId": "3f2a9c0d1b7e4a55",
+  "title": "歌名",
+  "artist": "作者",
+  "durationSec": 263.758,
+  "bpm": 100.0,
+  "firstBeatSec": 0.482,
+  "sampleRate": 44100,
+  "channels": 2,
+  "generator": {"name": "luoyin-chartgen", "version": "1.0.0", "seed": "20261220"},
+  "charts": {
+    "easy":   {"entry": "chart_easy.json",   "level": 3, "noteCount": 210},
+    "normal": {"entry": "chart_normal.json", "level": 5, "noteCount": 330},
+    "hard":   {"entry": "chart_hard.json",   "level": 8, "noteCount": 520}
+  }
+}
+```
+
+- `songId`：`audio.wav` 全部字节的 SHA-1 十六进制串的前 16 个字符。同一 `songId` 再次导入时覆盖旧数据。
+- 歌曲包不含生成时间，保证同样的输入和种子生成的文件逐字节相同。
+
+## 5. 时间轴与偏移
+
+所有判定和绘制都以音频时钟为唯一时间源。
+
+**时钟换算。** 记 `ctx` 为 AudioContext。每个动画帧采样一次 `d = ctx.currentTime − performance.now() / 1000`，保留最近 2 秒内的采样，取其中的最大值 `D`（`currentTime` 是按音频块向下取整的，最大值最接近真实对应关系）。暂停后恢复、或音频中断后恢复时清空采样。于是：
+
+```
+ctxTimeAt(perfMs)      = perfMs / 1000 + D
+engineSongTime(perfMs) = ctxTimeAt(perfMs) − songStartCtx
+```
+
+`songStartCtx` 是 `audio.wav` 第 0 个采样被安排播放的 `ctx` 时刻。开局时取 `songStartCtx = ctx.currentTime + 0.1 + LEAD_IN_SEC`，并调用 `source.start(songStartCtx)`。所以开局时歌曲时间约为 −2.1 秒并递增。
+
+**三个偏移量（毫秒，可正可负）：**
+
+| 名称 | 来源 | 含义 |
+|---|---|---|
+| `audioOffsetMs` | 校准得到，按输出方式（外放 / 蓝牙）各存一份 | 正值表示玩家听到并敲下的时刻比引擎时刻晚这么多 |
+| `songOffsetMs` | 每首歌单独微调，默认 0 | 正值表示这首歌的谱面整体推后 |
+| `visualOffsetMs` | 设置里手动调，默认 0 | 正值表示画面提前（球更早到圈） |
+
+```
+judgeTime(event) = engineSongTime(event.timeStamp) − (audioOffsetMs + songOffsetMs) / 1000
+visualTime(now)  = engineSongTime(performance.now()) − (audioOffsetMs + songOffsetMs) / 1000 + visualOffsetMs / 1000
+```
+
+- 判定只使用输入事件自带的 `event.timeStamp`，**不得**使用处理事件时的 `performance.now()`，也不得等到下一帧再取时间。若 `event.timeStamp ≤ 0` 或与 `performance.now()` 相差超过 250 ms，则退回使用 `performance.now()`。
+- 绘制每一帧都由 `visualTime` 直接算出所有物体的位置，不做逐帧累加。
+- `audioOffsetMs` 的默认值：外放 30，蓝牙 180。
+
+## 6. 判定规则
+
+判定逻辑是纯函数式的状态机（见 8.1 的 `createJudge`），输入是带歌曲时间戳的指针事件和时间推进，输出是判定事件。它不知道屏幕、音频、帧率的存在。
+
+**6.1 音符头的命中。** 指针在歌曲时刻 `T`、逻辑坐标 `(px, py)` 按下时：
+
+1. 候选音符 = 尚未判定、`|T − t| ≤ 0.120`、且 `(px, py)` 到 `(x, y)` 的距离 ≤ `HIT_R` 的音符。
+2. 没有候选：什么都不发生（没有惩罚）。
+3. 有多个候选：取 `t` 最小的；`t` 相同取距离最近的。
+4. 命中后误差 `errMs = (T − t) × 1000`（负数为早，正数为晚）。`|errMs| ≤ 35` 为 `gold`，`≤ 70` 为 `perfect`，`≤ 120` 为 `great`。
+5. 一次按下最多命中一个音符。命中的若是长音符，该指针成为这个音符的"持有者"，直到音符结束。
+
+**6.2 错过。** 时间推进到 `now > t + 0.120 + 0.050` 时，尚未判定的音符判为 `miss`。长音符的头错过时，整个音符只算 1 次错过，它的节拍点全部作废、不再产生事件。
+
+**6.3 长按（hold）的节拍点。** 头命中后，对每个节拍点 `τ`，在时间推进到 `now ≥ τ + 0.050` 时结算：
+
+- 取持有者指针在 `τ` 时刻的位置：用 `τ` 之前最后一个样本和 `τ` 之后第一个样本做线性插值；没有之后的样本就用之前的样本。
+- 若持有者在 `τ` 之前已经抬起或被取消：失败。
+- 若该位置到 `(x, y)` 的距离 > `HOLD_KEEP_R`：失败。
+- 否则成功。
+
+**6.4 滑动（slide）的节拍点。** 与 6.3 相同，但比较对象是轨道上的期望点：把 `path` 按弧长参数化，`τ` 时刻的期望点位于总弧长的 `(τ − t) / (end − t)` 处；距离上限为 `SLIDE_KEEP_R`。
+
+**6.5 长音符的结束。**
+
+- 某个节拍点失败：算 1 次错过，连击清零，该音符立即结束，剩余节拍点作废。
+- 全部节拍点成功：在时间推进到 `now ≥ end` 时结束，标记为完成。最后一个节拍点之后抬手不受惩罚，也没有松手判定。
+- 持有者在两个节拍点之间抬手：不立即判定，等下一个节拍点结算时按 6.3 判为失败。
+
+**6.6 事件。** `createJudge` 的各个方法都返回本次调用新产生的事件数组，事件按发生的歌曲时刻升序排列：
+
+```
+{kind: 'head', noteId, result: 'gold' | 'perfect' | 'great' | 'miss', errMs: number | null, time}
+{kind: 'tick', noteId, index, ok: boolean, time}      // index 从 0 开始，time 为节拍点时刻
+{kind: 'end',  noteId, completed: boolean, time}      // 仅长音符
+```
+
+`head` 命中事件的 `time` 是 `T`；`miss` 事件的 `time` 是 `t + 0.120`，`errMs` 为 `null`。
+
+## 7. 计分、连击、共鸣、评级
+
+**7.1 基础分。** `gold` 300，`perfect` 200，`great` 100，节拍点成功 100，错过 0。
+
+**7.2 连击。** 每次头命中（三档都算）和每次节拍点成功，连击加 1；头错过或节拍点失败，连击清零。记录最大连击。
+
+**7.3 连击倍率。** 以加 1 之后的连击数为准：小于 25 为 1.0；25 到 49 为 1.2；50 到 99 为 1.5；100 及以上为 1.8。
+
+**7.4 共鸣（得分翻倍状态）。**
+
+- 能量：`gold` +5，`perfect` +3，`great` +1，节拍点成功 +2。未处于共鸣时，头错过或节拍点失败使能量 −10（不低于 0）。
+- 未处于共鸣且能量 ≥ 250 时，从触发它的那个事件的时刻起进入共鸣，持续 20.0 秒（歌曲时间），触发事件本身已享受翻倍。进入共鸣时能量归零；共鸣期间能量不累积。
+- 共鸣期间出现头错过或节拍点失败，共鸣立即结束。
+- 时间自然走完也结束。结束后重新从 0 累积。
+
+**7.5 单次得分。** `floor(基础分 × 连击倍率) × (共鸣中 ? 2 : 1)`。
+
+**7.6 统计量。** 音符数 `N`（谱面里的音符个数）；`gold`、`perfect`、`great` 的头命中次数；错过次数 `misses` = 头错过次数 + 节拍点失败次数；节拍点成功次数 `tickOk`；最大连击；共鸣触发次数；头命中误差的平均值 `meanErrMs`（带符号）和标准差 `stdErrMs`；早（`errMs < 0`）和晚（`errMs > 0`）的次数。
+
+**7.7 评级。** 记 `missRate = misses / N`，`greatRate = great / N`，`goldRate = gold / N`，自上而下取第一个满足的：
+
+| 评级 | 条件 |
+|---|---|
+| SSS | `misses = 0` 且 `great = 0` 且 `goldRate ≥ 0.60` |
+| SS | `misses = 0` 且 `greatRate ≤ 0.05` 且 `goldRate ≥ 0.40` |
+| S | `missRate ≤ 0.02` 且 `greatRate ≤ 0.10` 且 `goldRate ≥ 0.20` |
+| A | `missRate ≤ 0.05` 且 `greatRate ≤ 0.20` |
+| B | `missRate ≤ 0.10` |
+| C | `missRate ≤ 0.20` |
+| D | 其余 |
+
+`fullCombo = (misses === 0)`。本版本没有血条，不会中途失败。
+
+**7.8 判定文案与颜色。**
+
+| 结果 | 文案 | 颜色 |
+|---|---|---|
+| gold | 绝佳 | `#FFD76A` |
+| perfect | 完美 | `#FFFFFF` |
+| great | 不错 | `#7EE0FF` |
+| miss | 错过 | `#8892A6` |
+
+## 8. 模块接口
+
+### 8.1 `app/js/core/`（节点 N1）
+
+全部是 ES 模块，纯逻辑，可在 Node.js 22 里直接 `import`。
+
+`constants.js`：导出第 2 节表格里的全部常量。
+
+`chart.js`：
+
+```js
+validateChart(obj)            // → {ok: boolean, errors: string[]}，errors 为中文说明，逐条对应第 3 节规则
+prepareChart(obj)             // → PreparedChart；obj 不合法时抛出 Error
+pathLength(path)              // → 折线总长度
+pointOnPath(path, frac)       // → [x, y]，frac ∈ [0,1] 为弧长比例，越界时夹到端点
+ballState(note, approachMs, visualTime)
+                              // → {x, y, r, u}；u = clamp((visualTime − (t − approachMs/1000)) / (approachMs/1000), 0, 1)
+```
+
+`PreparedChart` = `{difficulty, level, approachMs, notes, lastTime}`，其中每个 note 在原字段之外增加 `startX`, `startY`（光球起点）、`pathLen`（长音符的折线总长，tap 为 0）、`endTime`（tap 为 `t`，长音符为 `end`）；`lastTime` 是所有 `endTime` 的最大值。
+
+光球轨迹：记起点 `S`、圈心 `C`、进度 `u`，从 `S` 指向 `C` 的单位向量为 `e`，`n = (−e.y, e.x)`。位置 `P(u) = S + (C − S)·u + n · 22 · sin(π·u)`，半径 `r(u) = 14 + (58 − 14)·u`。
+
+`judge.js`：
+
+```js
+createJudge(preparedChart)
+// 返回对象的方法（songTime 均为第 5 节的 judgeTime，单位秒；坐标为逻辑坐标）：
+//   pointerDown(pointerId, songTime, x, y)  → Event[]
+//   pointerMove(pointerId, songTime, x, y)  → Event[]   // 恒为空数组，但会记录样本
+//   pointerUp(pointerId, songTime)          → Event[]   // 抬起和取消都调用它
+//   advance(songTime)                       → Event[]   // 推进时间，结算错过、节拍点、结束
+//   noteState(noteId) → 'pending' | 'holding' | 'done'
+//   holderOf(noteId)  → pointerId | null
+//   isFinished()      → boolean   // 所有音符都已结束
+```
+
+约定：调用方保证 `advance` 的时间不减；指针事件的时间戳允许比最近一次 `advance` 的时间早，最多早 50 ms（这正是 `SETTLE_MS` 的用途）。每个指针需保存最近的样本（至少覆盖最近 1 秒）。
+
+`score.js`：
+
+```js
+createScore(noteCount)
+//   apply(event) → {scoreDelta, combo, multiplier, feverActive, feverStarted, feverEnded, feverGauge}
+//   tick(songTime) → {feverActive, feverEnded, feverRemainingSec}   // 用于让共鸣按时间自然结束
+//   snapshot() → {score, combo, maxCombo, feverActive, feverGauge, feverRemainingSec}
+//   result()   → Result（见下）
+```
+
+`Result`：
+
+```js
+{score, rating, fullCombo, maxCombo, noteCount,
+ counts: {gold, perfect, great, miss},     // miss = 头错过 + 节拍点失败
+ tickOk, feverCount, meanErrMs, stdErrMs, earlyCount, lateCount}
+```
+
+`pack.js`：
+
+```js
+parsePack(arrayBuffer)
+// → {manifest, audio: ArrayBuffer, charts: {easy, normal, hard}}
+// audio 是 audio.wav 的原始字节；charts 的三个值是已 JSON.parse 的对象（未校验）
+// 格式错误时抛出 Error，message 为中文
+```
+
+### 8.2 `app/js/game/index.js`（节点 N3）
+
+```js
+unlockAudio()                 // 必须在用户手势的事件处理函数里调用；可重复调用
+decodeAudio(arrayBuffer)      // → Promise<AudioBuffer>
+
+mountGame(container, {
+  audioBuffer,                // AudioBuffer；debugFakeClock 为 true 时可为 null
+  chart,                      // 原始谱面对象（内部调用 prepareChart）
+  meta: {title, artist, durationSec},
+  settings: {audioOffsetMs, songOffsetMs, visualOffsetMs, hitSound, showEarlyLate},
+  debug: {fakeClock, autoplay},   // 可省略；fakeClock: boolean；autoplay: null | 'gold' | 'mixed'
+  onExit(reason, result)      // reason ∈ {'finished', 'quit', 'retry'}；仅 'finished' 时 result 非空
+}) → {destroy()}
+
+mountCalibration(container, {
+  currentOffsetMs,
+  onDone(offsetMs)            // 用户取消时为 null；否则为四舍五入到整数的毫秒值
+}) → {destroy()}
+```
+
+`mountGame` 和 `mountCalibration` 把自己的全部 DOM 放进 `container`，`destroy()` 时清理干净（DOM、事件监听、动画帧、音频节点）。
+
+### 8.3 界面层（节点 N4）
+
+`app/js/main.js` 负责界面切换，只通过 8.1 和 8.2 的接口使用其他模块。
+
+## 9. 画面规范
+
+配色（所有绘制只用这些颜色及其透明度变化）：
+
+| 用途 | 颜色 |
+|---|---|
+| 背景渐变 | 自上而下 `#0B1026` → `#1B1440` |
+| 背景光斑 | `#3B4CCA`、`#7A3BCA`，透明度 ≤ 0.18，静止不动 |
+| 点按 tap | `#FFC53D`（金黄） |
+| 长按 hold | `#2ED3B7`（青绿） |
+| 滑动 slide | `#8E7CFF`（紫） |
+| 主文字 | `#FFFFFF`；次要文字 `#A9B4D0` |
+| 强调色 | `#FFC53D` |
+
+绘制顺序：背景 → 长音符的轨迹和轨道 → 目标圈（`t` 较晚的先画，使较早的在上层）→ 光球 → 特效 → 浮动文字 → 状态栏 → 覆盖层。
+
+**目标圈。** 在 `t − approachMs` 时刻出现，150 ms 内透明度从 0 到 1。外圈为该类型颜色的圆环，外半径 70，线宽 8；内部填充 `rgba(10, 14, 30, 0.55)`；中央画 `label`，粗体，字高 56，白色，透明度 0.9。
+
+**光球。** 与目标圈同时出现，按 8.1 的轨迹公式运动，径向渐变填充（中心偏白，边缘为类型颜色）。到达后停在圈心，直到被命中或判为错过。
+
+**命中特效。** 圈和球立即消失；一个圆环从半径 70 扩大到 130，300 ms 内淡出；在 `(x, y − 105)` 显示判定文案，600 ms 内上移 20 并淡出。若设置 `showEarlyLate` 打开，在文案下方 34 处用小字显示"早 12"或"晚 8"（取整毫秒；`|errMs| < 5` 时不显示）。
+
+**错过。** 圈和球变为 `#8892A6`，250 ms 内淡出，同位置显示"错过"。
+
+**长按。** 轨迹为折线，线宽 6，类型颜色，透明度 0.6，沿线每 80 放一个半径 7 的小圆点。出现时机与目标圈相同。头命中后：圈内保留一个半径 58 的实心球并以 400 ms 周期轻微缩放；一个半径 14 的亮点从轨迹远端匀速移回圈心，在 `end` 时刻到达，亮点走过的部分不再绘制。每个节拍点成功时球闪一下。节拍点失败时按"错过"处理。
+
+**滑动。** 轨道为折线，线宽 76，圆头圆角，类型颜色，透明度 0.35；沿线每 60 画一个指向行进方向的 V 形箭头（白色，透明度 0.7）；终点画半径 40 的圆环。头命中后：半径 58 的引导球在 `[t, end]` 内沿轨道匀速（按弧长）移动，走过的轨道不再绘制。
+
+**状态栏。**
+
+- 进度条：y ∈ [0, 4]，全宽，已播放部分为强调色。
+- 暂停键：左上角，占 (16, 16) 到 (88, 88)，触摸有效区域扩大到 (0, 0) 到 (110, 110)。
+- 能量条：x ∈ [400, 800]，y ∈ [30, 46]，圆角。未共鸣时显示 `能量 / 250`；共鸣中显示剩余时间比例并改为金色，上方 (600, 22) 处不显示文字，条下方 (600, 78) 显示"共鸣时刻 ×2"，同时全屏叠加一层 `rgba(0, 0, 0, 0.25)` 的暗化。
+- 分数：右对齐于 x = 1180，基线 y = 60，字高 40。
+- 连击：连击数 ≥ 5 时在 (600, 100) 显示"N 连击"，字高 30；每次增加时放大到 1.15 倍并在 120 ms 内回到 1。共鸣中连击文字下移到 (600, 118)。
+
+**预备与结束。** 开局前 2 秒在屏幕中央显示歌名和作者，1.5 秒后淡出。最后一个音符结束后 2 秒，或音频播完（取较早者），对局结束并调用 `onExit('finished', result)`。
+
+**暂停。** 点暂停键、页面切到后台、音频被系统中断时都进入暂停：`ctx.suspend()`，显示覆盖层，三个按钮"继续""重来""退出"。点"继续"后显示 3、2、1 倒数（每个数字 1 秒），然后 `ctx.resume()` 并清空时钟采样。"重来"调用 `onExit('retry', null)`，"退出"调用 `onExit('quit', null)`。
+
+**性能。** 在 iPad Air 5 上保持 60 帧。目标圈、光球等重复图形要预先画到离屏画布；每帧不创建渐变对象，不做会触发垃圾回收的大量临时分配。
+
+## 10. 界面与存储（节点 N4）
+
+界面清单（全部横屏；竖屏时显示全屏提示"请把 iPad 横过来"）：
+
+1. **歌曲列表**（首页）。标题"落音"。列出已导入的歌曲：歌名、作者、时长、BPM、三个难度各自的最高评级。按钮"导入歌曲包"、齿轮图标进入设置。没有歌曲时显示引导文字："还没有歌曲。点「导入歌曲包」，从"文件"里选择 .luoyin 文件。"
+2. **导入**。用 `<input type="file">`（不设置 `accept`，避免 iPadOS 把未知扩展名置灰）。读取文件 → `parsePack` → 三张谱面都通过 `validateChart` → 写入 IndexedDB。显示进度和结果；失败时显示中文错误原因。
+3. **歌曲详情**。歌名、作者、时长、BPM；三个难度按钮（显示"简单 / 适中 / 困难"、`level`、音符数、最高分和最高评级）；"本曲偏移"调节（−100 到 +100 ms，步长 5，默认 0）；"删除这首歌"（需二次确认）。点难度按钮后：`unlockAudio()` → 读取音频 → `decodeAudio` → `mountGame`。
+4. **对局**。由 `mountGame` 提供。
+5. **结算**。分数、评级、是否全连、最大连击、绝佳 / 完美 / 不错 / 错过的次数、平均偏差（"平均偏早 12 ms"或"平均偏晚 8 ms"，绝对值小于 3 显示"几乎没有偏差"）、偏差标准差。按钮"再来一次""返回"。若刷新了最高分，显示"新纪录"。
+6. **设置**。
+   - 输出方式：外放 / 蓝牙（单选）。两种方式各有自己的 `audioOffsetMs`。
+   - 当前输出方式的"声音偏移"：显示数值，可用 − / + 按钮每次调 5 ms，范围 −100 到 +500；按钮"开始校准"进入 `mountCalibration`。
+   - 画面偏移 `visualOffsetMs`：−100 到 +100，步长 5，默认 0。
+   - 打击音开关：外放默认开，蓝牙默认关（切换输出方式时，若用户没有手动改过，则跟随默认）。
+   - 显示早晚提示开关：默认开。
+   - 存储：显示是否已获得持久存储（`navigator.storage.persisted()`），未获得时提供"申请持久存储"按钮。
+   - 版本号。
+7. **首次使用**。若当前输出方式从未校准过，在第一次开始对局前弹出提示"建议先校准声音偏移"，按钮"去校准""先不用"。
+
+**存储。** IndexedDB 数据库名 `luoyin`，版本 1，对象仓库：
+
+| 仓库 | 主键 | 内容 |
+|---|---|---|
+| `songs` | `songId` | `{songId, manifest, charts: {easy, normal, hard}, songOffsetMs, importedAt}` |
+| `audio` | `songId` | `{songId, wav: Blob}` |
+| `scores` | 自增 | `{songId, difficulty, result, playedAt}`，并建索引 `bySong`（`[songId, difficulty]`） |
+
+设置存在 `localStorage` 的键 `luoyin.settings` 里（一个 JSON 对象）。启动时调用一次 `navigator.storage.persist()`（若存在）。
+
+**PWA。**
+
+- `manifest.webmanifest`：`name` 和 `short_name` 都是"落音"，`display: "fullscreen"`，`orientation: "landscape"`，`background_color` 和 `theme_color` 都是 `#0B1026`，`start_url: "./"`，`scope: "./"`，图标 192、512（另提供 180 的 apple-touch-icon）。
+- 所有资源一律用相对路径，站点可部署在任意子路径下。
+- `sw.js`：安装时预缓存整个站点的文件清单；请求策略为缓存优先；缓存名带版本号；发现新版本时页面显示"有新版本，点这里更新"，点击后激活新 Service Worker 并刷新。
+- `index.html` 的 `<head>`：`viewport` 设为 `width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover`；`apple-mobile-web-app-capable` 为 `yes`；状态栏样式 `black-translucent`。
+- 全局禁用：双指缩放、双击缩放、页面回弹滚动、长按选中文字与系统菜单（`touch-action: none`、`user-select: none`、`-webkit-touch-callout: none`、`overscroll-behavior: none`）。
+- 若存在 `navigator.audioSession`，设置 `navigator.audioSession.type = 'playback'`，使静音开关不影响出声。
+
+**界面风格。** 背景与第 9 节相同的深色渐变；按钮为圆角矩形，最小触摸尺寸 56 × 56 CSS 像素；字体用系统字体栈 `-apple-system, "PingFang SC", "Noto Sans SC", sans-serif`。
+
+## 11. 校准流程（节点 N3）
+
+`mountCalibration` 的流程：
+
+1. 说明文字："戴好你平时用的耳机或外放，跟着节拍声，用手指敲屏幕上的圆。前 4 下不计入。"按钮"开始""取消"。
+2. 点"开始"后：以 100 BPM 播放节拍声（每下为 1000 Hz、30 ms 的正弦短音，带 5 ms 淡入淡出，用 `ctx` 时钟精确排程），共 20 下。屏幕中央一个半径 130 的圆，不随节拍闪动（避免用户看着画面敲）。
+3. 每次按下，记录 `engineTime(event.timeStamp)` 与最近一下节拍声的排程时刻之差（毫秒）。前 4 下节拍对应的敲击丢弃；差值绝对值超过 300 的丢弃。
+4. 20 下结束后：有效样本少于 10 个 → 显示"有效敲击太少，请重试"。否则结果 = 有效样本的中位数，四舍五入到整数；同时显示离散程度（样本到中位数的绝对偏差的中位数）。离散程度大于 40 时提示"敲得不太稳，建议重试"。
+5. 按钮"采用这个结果"（调用 `onDone(值)`）、"重试"、"取消"（`onDone(null)`）。
+
+## 12. 谱面生成工具（节点 N2）
+
+命令行：
+
+```
+python -m chartgen INPUT_AUDIO --title 歌名 --artist 作者 --out 输出.luoyin [--seed 20261220] [--debug-dir 目录]
+```
+
+处理流程（参数如下，不得自行更换算法路线；确有必要调整数值时在报告里说明）：
+
+**A. 解码。** 用 `ffmpeg` 把输入转成 44100 Hz、双声道、16 位 PCM 的 WAV（加 `-map_metadata -1 -fflags +bitexact -flags:a +bitexact`，保证输出逐字节稳定）。这个 WAV 原样放进歌曲包；分析用它的单声道混音。
+
+**B. 节拍。**
+
+1. 起音强度曲线：`librosa.onset.onset_strength`，`hop_length = 256`。
+2. 全局速度：在 70 ≤ BPM < 180、步长 0.01 的范围内搜索，使 `Σ ACF(k · lag)`（k ∈ {1, 2, 4, 8, 16}，`lag` 为一拍对应的帧数，非整数处线性插值）最大。
+3. 相位：在 [0, 一拍) 内以 1 ms 为步长搜索，使起音强度曲线在各拍位置上的取值之和最大。
+4. 精修相位：分三个频带（低于 200 Hz、200 到 2000 Hz、高于 2000 Hz）计算能量包络（10 ms 汉宁窗，步长 1 ms），取 `log(1e−6 + E)` 的一阶差分并做半波整流，三个频带相加，得到精细起音曲线。把它按一拍周期折叠叠加，在第 3 步相位的 ±40 ms 范围内找峰值（抛物线插值），作为最终相位。
+5. 漂移检查：每 16 拍一个窗口，在 ±60 ms 内求该窗口自己的最佳相位偏移。若所有有效窗口（窗口内平均能量高于全曲中位数的 10%）的偏移绝对值的中位数 ≤ 12 ms 且最大值 ≤ 30 ms，则用恒定速度的拍点；否则拍点 = 恒定网格 + 各窗口偏移的线性插值。在报告里写明采用了哪一种。
+6. 小节相位：假定 4/4 拍。在 4 种相位中，选择使"拍位置上的低频带（低于 200 Hz）起音强度之和"最大的那一种作为每小节第 1 拍。
+
+**C. 格点显著度。** 每拍四等分得到 16 分格点。格点 `s` 的显著度 = 归一化起音强度曲线在该格点时刻 ±30 ms 内的最大值。归一化：除以以该时刻为中心、±8 秒窗口内的第 95 百分位数，再夹到 [0, 1]。
+
+**D. 可用范围。** 首个音符时刻 ≥ 1.0 秒；末个音符（含长音符的 `end`）≤ 音频时长 − 1.0 秒。某小节所有格点的显著度都低于 0.15 时，该小节不放音符。
+
+**E. 强度分级。** 每小节的均方根能量，做 4 小节滑动平均，按所有非静音小节的第 30、第 70 百分位分成低、中、高三级。
+
+**F. 选音符头。**
+
+- 每个难度可用的最细格点：取"拍、8 分、16 分"中时长不小于下限的最细一级。下限：easy 400 ms，normal 240 ms，hard 130 ms。若一拍的时长都小于下限，则只用隔拍。
+- 每小节的音符头配额 = round(目标密度 × 小节时长)，不少于 1（静音小节为 0）。目标密度（个/秒）：
+
+| | 低 | 中 | 高 |
+|---|---|---|---|
+| easy | 0.45 | 0.85 | 1.20 |
+| normal | 0.90 | 1.30 | 1.70 |
+| hard | 1.40 | 2.10 | 2.80 |
+
+- 小节内按"显著度 + 位置加分"从高到低选取，直到用完配额。位置加分：第 1 拍 +0.25，其余整拍 +0.15，8 分的后半拍 +0.05，16 分的奇数位 0。显著度低于 0.15 的格点不选（配额可以用不完）。
+- 限制：连续被选中的相邻 8 分格点不超过 4 个；16 分奇数位的格点只有在显著度 ≥ 0.5 且紧邻（前或后一个 16 分格点）已被选中时才可选；全曲 16 分奇数位的音符头不超过音符头总数的 15%。
+
+**G. 长音符。**
+
+- 目标占比（占音符总数）：hold 10%（允许 7% 到 13%），slide 5%（允许 3% 到 7%）；easy 的 slide 为 3%（允许 2% 到 5%）。
+- 候选：到下一个音符头的间隔 ≥ 1.5 拍的音符头。按"持续度"从高到低取用：持续度 = 音符头之后 1 拍内的平均能量 ÷ 音符头时刻 ±30 ms 内的能量。
+- 候选不够时制造候选：在序号为 4 的倍数的小节（从第一个非静音小节起数，第 4、8、12……个）里，把最后一个落在整拍上的音符头变成长音符，并删除被它覆盖的后续音符头；按时间顺序逐个进行，直到达到目标占比。
+- 类型：把选中的候选按时间排序，每 3 个里的第 3 个为 slide，其余为 hold；slide 达到占比上限后全部为 hold。
+- 时长：hold 取 {1, 1.5, 2, 3, 4} 拍中不超过"间隔 − 0.5 拍"的最大值。slide 短的为 1 拍，间隔 ≥ 3 拍时为 2 拍；若一拍时长小于 0.5 秒，两者各自翻倍。
+- 节拍点：`t` 之后每隔半拍一个，直到 `end` 之前（不含 `end`）。若半拍时长小于 200 ms，改为每隔一拍。
+- 长音符结束后至少留 0.150 秒才能有下一个音符头（第 3 节规则 11）；不满足时缩短长音符的时长，仍不满足则把它退回 tap。
+
+**H. 分组与序号。** 从第一个非静音小节起，每 4 小节一组；若某一组超过 16 个音符，把它拆成两个 2 小节的组。`label` 在组内从 1 递增。
+
+**I. 摆放。**
+
+- 随机数：`random.Random(种子字符串)`。每组的种子字符串 = `种子|难度|节奏指纹`，节奏指纹 = 该组所有音符的"相对组起点的 16 分格点序号 + 类型 + 时长拍数"拼成的字符串。这样节奏相同的乐句会得到相同的摆放。
+- 候选位置：x ∈ {150, 250, …, 1050}，y ∈ {230, 315, 400, 485, 570, 655, 740}。
+- 参考点：上一个音符的位置；上一个是 slide 时取其轨道终点。本组第一个音符的参考点是上一组最后一个音符的位置（间隔超过 1.3 秒或没有上一组时，无参考点，从全部候选中随机）。
+- 与参考点的距离范围，按与上一个音符头（或上一个长音符的 `end`）的时间间隔 Δt 决定：
+
+| Δt（秒） | 距离范围 |
+|---|---|
+| ≤ 0.20 | [150, 200] |
+| (0.20, 0.35] | [170, 260] |
+| (0.35, 0.65] | [230, 420] |
+| (0.65, 1.30] | [250, 560] |
+| > 1.30 | [200, 800] |
+
+- Δt ≤ 0.35 时，新位置必须与参考点在同一侧（都满足 x < 600，或都满足 x ≥ 600）。
+- 不重叠：与"可见时间段有重叠"的其他音符，圈心距离 ≥ 170；与这些音符的折线上任意一点（每 40 采样一个点）的距离 ≥ 120。可见时间段 = [`t − approachMs/1000`, `endTime + 0.15`]。
+- 在满足条件的候选中均匀随机取一个。没有满足的：先把距离范围放宽为 [下限 ÷ 1.5, 上限 × 1.5]；仍没有，把 170 降为 150；仍没有，取满足不重叠条件且离参考点最远的候选。
+- `dir`：参考点存在且 Δt ≤ 1.30 时，取从本音符指向参考点的方向；否则取从本音符指向 (600, 470) 的方向；两点重合时取 270。然后检查光球起点是否满足第 3 节规则 7，不满足就按 +15°、−15°、+30°、−30°……的顺序旋转，取第一个满足的。结果四舍五入为整数。
+- hold 的轨迹：总长 `L = 420 ×（end − t）`，上限 1500。`L ≤ 420` 时为一条直线；否则为锯齿线：每段长 200，相对主轴方向交替偏 +60° 和 −60°，最后一段取剩余长度（不足 20 时并入前一段）。主轴方向在 8 个方向（0°、45°、……、315°）中随机排序后依次尝试，取第一个使所有顶点都在路径区内的；都不行则把偏角改为 ±75° 再试一轮；仍不行则取顶点越界总量最小的方向，并把越界顶点夹回路径区。
+- slide 的轨道：1 拍（或翻倍后的短滑动）为长 400 的直线，或"200 + 200、转 90°"的折线，二者随机；2 拍（或翻倍后的长滑动）为半径 200 的半圆弧，均匀采样成 17 个顶点。方向在 8 个方向中随机排序后依次尝试，取第一个使所有顶点都在路径区内、且满足不重叠条件的。都不行时把该音符退回 hold（时长不变）。
+
+**J. 输出。**
+
+- `level` = round(clamp(该难度的平均密度 × 4, 1, 10))，平均密度 = 音符数 ÷（末个音符时刻 − 首个音符时刻）。
+- 用与第 3 节完全一致的规则自检三张谱面，任何一条不过就报错退出，不生成文件。
+- 写出歌曲包（第 4 节）。
+- 指定 `--debug-dir` 时另外写出：`report.json`（BPM、首拍、拍点模式、各难度的音符数 / 各类型数量 / 平均密度 / 16 分奇数位占比 / 音符头时刻到最近精细起音峰的偏差的中位数与第 90 百分位）、`beats.csv`（所有拍点时刻）、`click_easy.wav` / `click_normal.wav` / `click_hard.wav`（原曲降低 6 dB 后叠加每个音符头时刻的 1500 Hz、20 ms 短音，单声道 22050 Hz，用于人耳检查）。
+
+## 13. 测试约定
+
+- N1：`node --test tests/core/`，使用 Node.js 22 自带的测试运行器，不装任何依赖。
+- N2：`python -m unittest discover -s chartgen/tests`，测试用的音频在测试里现场合成，不读取任何真实歌曲。
+- N3、N4：在 `app/dev/` 下提供自测页面。自测页面完成后把结果以一行 JSON 写入 `document.title`，并写入页面上 id 为 `result` 的元素。
+- 任何测试都不得依赖网络。

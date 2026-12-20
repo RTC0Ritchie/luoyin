@@ -1,0 +1,15 @@
+# 本仓库是公开的：歌曲、歌曲包、调试音频一律不得提交
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.ogg
+*.luoyin
+/songs/
+/out/
+.cache/
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+/tmp/
