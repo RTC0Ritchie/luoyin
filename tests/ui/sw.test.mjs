@@ -28,7 +28,7 @@ test('缓存与应用版本一致', () => {
   const version = source.match(/const\s+VERSION\s*=\s*['"]([^'"]+)['"]/);
   assert.ok(version);
   assert.equal(version[1], APP_VERSION);
-  assert.equal(APP_VERSION, '0.1.0');
+  assert.match(APP_VERSION, /^\d+\.\d+\.\d+$/);
 });
 
 test('安装清单在相对路径下以横向全屏模式启动', () => {
