@@ -26,9 +26,10 @@ updateBanner.hidden = true;
 function registerWorker() {
   if (!('serviceWorker' in navigator) || !['http:', 'https:'].includes(location.protocol)) return;
   const service = navigator.serviceWorker;
+  const hadController = Boolean(navigator.serviceWorker.controller);
   let refreshing = false;
   service.addEventListener('controllerchange', () => {
-    if (refreshing) return;
+    if (!hadController || refreshing) return;
     refreshing = true;
     location.reload();
   });

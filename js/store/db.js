@@ -1,14 +1,5 @@
 let database;
 
-// IndexedDB 无法投影对象的一部分。把清单中的标量编入索引，列表只遍历键。
-const manifestFields = [
-  'format', 'formatVersion', 'songId', 'title', 'artist', 'durationSec',
-  'bpm', 'firstBeatSec', 'sampleRate', 'channels',
-  'generator.name', 'generator.version', 'generator.seed',
-  ...['easy', 'normal', 'hard'].flatMap(difficulty =>
-    ['entry', 'level', 'noteCount'].map(field => `charts.${difficulty}.${field}`)),
-];
-
 function dbError(error) {
   const name = error?.name || 'AbortError';
   const failure = new Error(name + '：' + (error?.message || '事务已中止'));
@@ -27,10 +18,7 @@ export function openDb(name = 'luoyin') {
     }
     request.onupgradeneeded = () => {
       const db = request.result;
-      const songs = db.createObjectStore('songs', { keyPath: 'songId' });
-      songs.createIndex('byImportedAt', [
-        'importedAt', 'songOffsetMs', ...manifestFields.map(field => 'manifest.' + field),
-      ]);
+      db.createObjectStore('songs', { keyPath: 'songId' });
       db.createObjectStore('audio', { keyPath: 'songId' });
       const scores = db.createObjectStore('scores', { autoIncrement: true });
       scores.createIndex('bySong', ['songId', 'difficulty']);
@@ -68,21 +56,15 @@ function transact(stores, mode, run) {
 
 export function listSongs() {
   return transact('songs', 'readonly', (tx, done) => {
-    const songs = [];
-    const request = tx.objectStore('songs').index('byImportedAt').openKeyCursor();
+    const request = tx.objectStore('songs').getAll();
     request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return done(songs);
-      const [importedAt, songOffsetMs, ...values] = cursor.key;
-      const manifest = { generator: {}, charts: { easy: {}, normal: {}, hard: {} } };
-      manifestFields.forEach((field, i) => {
-        const path = field.split('.');
-        const key = path.pop();
-        const parent = path.reduce((obj, part) => obj[part], manifest);
-        parent[key] = values[i];
+      const songs = request.result.map(({ songId, manifest, songOffsetMs, importedAt }) =>
+        ({ songId, manifest, songOffsetMs, importedAt }));
+      songs.sort((a, b) => {
+        if (a.importedAt !== b.importedAt) return a.importedAt - b.importedAt;
+        return a.songId < b.songId ? -1 : a.songId > b.songId ? 1 : 0;
       });
-      songs.push({ songId: cursor.primaryKey, manifest, songOffsetMs, importedAt });
-      cursor.continue();
+      done(songs);
     };
   });
 }
