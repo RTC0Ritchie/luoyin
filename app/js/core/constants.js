@@ -1,0 +1,19 @@
+export const FIELD_W = 1200;
+export const FIELD_H = 840;
+export const RING_R = 70;
+export const BALL_R_START = 14;
+export const BALL_R_END = 58;
+export const APPROACH_DIST = 380;
+export const APPROACH_BOW = 22;
+export const HIT_R = 100;
+export const HOLD_KEEP_R = 130;
+export const SLIDE_KEEP_R = 140;
+export const SLIDE_END_R = 40;
+
+export const WINDOW_GOLD_MS = 35;
+export const WINDOW_PERFECT_MS = 70;
+export const WINDOW_GREAT_MS = 120;
+export const SETTLE_MS = 50;
+export const LEAD_IN_SEC = 2.0;
+export const FEVER_THRESHOLD = 250;
+export const FEVER_DURATION_SEC = 20.0;

@@ -1,0 +1,128 @@
+"""python -m chartgen 的命令行入口及调试输出。"""
+
+import argparse
+from pathlib import Path
+import sys
+
+import numpy as np
+from scipy import signal
+import soundfile as sf
+
+from . import APPROACH_MS, DIFFICULTIES, SAMPLE_RATE
+from .beats import build_grid, track_beats
+from .decode import decode
+from .layout import layout
+from .pack import json_bytes, make_manifest, write_pack
+from .select import select_notes
+from .validate import validate_chart
+
+
+def _density(notes):
+    return len(notes) / (notes[-1]["t"] - notes[0]["t"])
+
+
+def _statistics(notes, heads, peaks):
+    times = np.array([round(n["t"] * 1000) for n in notes])
+    index = np.searchsorted(peaks, times)
+    before = peaks[np.maximum(0, index - 1)]
+    after = peaks[np.minimum(index, len(peaks) - 1)]
+    errors = np.minimum(abs(times - before), abs(after - times))
+    return {
+        "noteCount": len(notes),
+        "tap": sum(n["type"] == "tap" for n in notes),
+        "hold": sum(n["type"] == "hold" for n in notes),
+        "slide": sum(n["type"] == "slide" for n in notes),
+        "density": _density(notes),
+        "odd16Ratio": sum(h.slot % 2 for h in heads) / len(notes),
+        "medianOnsetErrorMs": float(np.median(errors)),
+        "p90OnsetErrorMs": float(np.percentile(errors, 90)),
+    }
+
+
+def _debug(directory, mono, rhythm, charts, heads):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    peaks, _ = signal.find_peaks(rhythm.fine)
+    report = {
+        "bpm": rhythm.bpm,
+        "firstBeatSec": round(float(rhythm.beats[0]), 3),
+        "beatMode": rhythm.mode,
+        "charts": {
+            d: _statistics(charts[d]["notes"], heads[d], peaks) for d in DIFFICULTIES
+        },
+    }
+    (directory / "report.json").write_bytes(json_bytes(report))
+    np.savetxt(directory / "beats.csv", rhythm.beats, fmt="%.6f", header="timeSec", comments="")
+    rate = 22050
+    gain = 10 ** (-6 / 20)
+    music = signal.resample_poly(mono, 1, 2) * gain
+    click = (1 - gain) * np.sin(2 * np.pi * 1500 * np.arange(round(rate * 0.020)) / rate)
+    for d in DIFFICULTIES:
+        mix = music.copy()
+        for note in charts[d]["notes"]:
+            start = round(note["t"] * rate)
+            mix[start:start + len(click)] += click
+        sf.write(directory / f"click_{d}.wav", mix, rate, subtype="PCM_16")
+
+
+def generate(source, title, artist, out, seed="20261220", debug_dir=None):
+    if Path(source).resolve() == Path(out).resolve():
+        raise ValueError("歌曲包路径不能与输入音频相同")
+    wav, mono = decode(source)
+    rhythm = track_beats(mono)
+    grid = build_grid(mono, rhythm)
+    charts, heads = {}, {}
+    for d in DIFFICULTIES:
+        heads[d] = select_notes(mono, grid, rhythm.period, d)
+        notes = layout(heads[d], d, seed)
+        charts[d] = {
+            "formatVersion": 1,
+            "difficulty": d,
+            "level": round(min(10, max(1, _density(notes) * 4))),
+            "approachMs": APPROACH_MS[d],
+            "notes": notes,
+        }
+        errors = validate_chart(charts[d])
+        if errors:
+            raise ValueError(f"{d} 谱面自检失败，" + "；".join(errors))
+    manifest = make_manifest(wav, title, artist, len(mono) / SAMPLE_RATE, rhythm.bpm,
+                             float(rhythm.beats[0]), seed, charts)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    write_pack(out, manifest, wav, charts)
+    if debug_dir is not None:
+        _debug(debug_dir, mono, rhythm, charts, heads)
+    return manifest, charts, rhythm.mode
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, f"命令行参数错误，请检查输入音频、歌名、作者和输出路径。{message}\n")
+
+
+def main():
+    parser = _Parser(prog="python -m chartgen", description="生成落音歌曲包", allow_abbrev=False)
+    parser.add_argument("source", metavar="INPUT_AUDIO")
+    parser.add_argument("--title", required=True, metavar="歌名")
+    parser.add_argument("--artist", required=True, metavar="作者")
+    parser.add_argument("--out", required=True, metavar="输出.luoyin")
+    parser.add_argument("--seed", default="20261220")
+    parser.add_argument("--debug-dir", metavar="目录")
+    args = parser.parse_args()
+    try:
+        manifest, charts, mode = generate(**vars(args))
+    except Exception as exc:
+        print(f"歌曲包生成失败，{exc}", file=sys.stderr)
+        return 1
+    summary = {
+        "out": args.out,
+        "bpm": manifest["bpm"],
+        "firstBeatSec": manifest["firstBeatSec"],
+        "beatMode": mode,
+        "notes": {d: len(charts[d]["notes"]) for d in DIFFICULTIES},
+    }
+    print(json_bytes(summary).decode("utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

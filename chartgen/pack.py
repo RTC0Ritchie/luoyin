@@ -1,0 +1,89 @@
+"""落音 v1 歌曲包的二进制读写。"""
+
+import hashlib
+import json
+from pathlib import Path
+import struct
+
+from . import DIFFICULTIES, SAMPLE_RATE
+
+_PREFIX = struct.Struct("<8sII")
+_MAGIC = b"LUOYINPK"
+_NAMES = ("manifest.json", "audio.wav", *(f"chart_{d}.json" for d in DIFFICULTIES))
+
+
+def json_bytes(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def make_manifest(wav, title, artist, duration, bpm, first_beat, seed, charts):
+    return {
+        "format": "luoyin-pack",
+        "formatVersion": 1,
+        "songId": hashlib.sha1(wav).hexdigest()[:16],
+        "title": title,
+        "artist": artist,
+        "durationSec": round(duration, 3),
+        "bpm": bpm,
+        "firstBeatSec": round(first_beat, 3),
+        "sampleRate": SAMPLE_RATE,
+        "channels": 2,
+        "generator": {"name": "luoyin-chartgen", "version": "1.0.0", "seed": seed},
+        "charts": {
+            d: {
+                "entry": f"chart_{d}.json",
+                "level": charts[d]["level"],
+                "noteCount": len(charts[d]["notes"]),
+            }
+            for d in DIFFICULTIES
+        },
+    }
+
+
+def write_pack(path, manifest, audio, charts):
+    data = (json_bytes(manifest), audio, *(json_bytes(charts[d]) for d in DIFFICULTIES))
+    entries = []
+    offset = 0
+    for name, block in zip(_NAMES, data):
+        entries.append({"name": name, "offset": offset, "length": len(block)})
+        offset += len(block)
+    header = json_bytes({"entries": entries})
+    with Path(path).open("wb") as stream:
+        stream.write(_PREFIX.pack(_MAGIC, 1, len(header)))
+        stream.write(header)
+        stream.writelines(data)
+
+
+def read_pack(path):
+    """读回与浏览器 parsePack 相同的 manifest、audio、charts 结构。"""
+    with Path(path).open("rb") as stream:
+        prefix = stream.read(_PREFIX.size)
+        if len(prefix) != _PREFIX.size:
+            raise ValueError("歌曲包文件头不完整")
+        magic, version, size = _PREFIX.unpack(prefix)
+        if magic != _MAGIC or version != 1:
+            raise ValueError("歌曲包标识或版本不正确")
+        header = json.loads(stream.read(size).decode("utf-8"))
+        entries = header.get("entries") if isinstance(header, dict) else None
+        if not isinstance(entries, list) or len(entries) != len(_NAMES):
+            raise ValueError("歌曲包条目数量不正确")
+        data = {}
+        offset = 0
+        for name, entry in zip(_NAMES, entries):
+            if not isinstance(entry, dict) or entry.get("name") != name or entry.get("offset") != offset:
+                raise ValueError(f"歌曲包条目 {name} 的名称或位置不正确")
+            length = entry.get("length")
+            if type(length) is not int or length <= 0:
+                raise ValueError(f"歌曲包条目 {name} 的长度不正确")
+            block = stream.read(length)
+            if len(block) != length:
+                raise ValueError(f"歌曲包条目 {name} 不完整")
+            data[name] = block if name == "audio.wav" else json.loads(block.decode("utf-8"))
+            offset += length
+        if stream.read(1):
+            raise ValueError("歌曲包末尾存在多余数据")
+    return {
+        "manifest": data["manifest.json"],
+        "audio": data["audio.wav"],
+        "charts": {d: data[f"chart_{d}.json"] for d in DIFFICULTIES},
+    }

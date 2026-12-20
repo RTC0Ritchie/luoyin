@@ -1,0 +1,172 @@
+import copy
+import hashlib
+from io import BytesIO
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+import soundfile as sf
+
+from chartgen import DIFFICULTIES, SAMPLE_RATE
+from chartgen.__main__ import generate
+from chartgen.beats import track_beats
+from chartgen.decode import decode
+from chartgen.pack import read_pack
+from chartgen.validate import validate_chart
+
+
+def synthesize(path, bpm):
+    sr = SAMPLE_RATE
+    rng = np.random.default_rng(20261220)
+    mono = rng.normal(0, 0.001, sr * 60).astype("float32")
+    tone = 0.35 * np.sin(2 * np.pi * 100 * np.arange(round(sr * 0.040)) / sr)
+    fade = len(tone) // 5
+    window = np.hanning(2 * fade)
+    tone[:fade] *= window[:fade]
+    tone[-fade:] *= window[fade:]
+    for i, t in enumerate(np.arange(0.500, 60, 60 / bpm)):
+        start = round(t * sr)
+        n = min(len(tone), len(mono) - start)
+        mono[start:start + n] += tone[:n] * (2 if i % 4 == 0 else 1)
+    sf.write(path, mono, sr, subtype="PCM_16")
+
+
+def path_samples(note):
+    if "path" not in note:
+        return []
+    path = np.array(note["path"])
+    lengths = np.linalg.norm(np.diff(path, axis=0), axis=1)
+    arc = np.r_[0, lengths.cumsum()]
+    distances = np.r_[np.arange(0, arc[-1], 40), arc]
+    return np.column_stack([np.interp(distances, arc, axis) for axis in path.T])
+
+
+class GenerationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cache = Path(__file__).resolve().parents[2] / ".cache"
+        cache.mkdir(exist_ok=True)
+        temporary = TemporaryDirectory(dir=cache)
+        cls.addClassCleanup(temporary.cleanup)
+        cls.root = Path(temporary.name)
+        cls.source = cls.root / "120.wav"
+        synthesize(cls.source, 120)
+        cls.wav, mono = decode(cls.source)
+        cls.rhythm = track_beats(mono)
+        cls.output = cls.root / "first.luoyin"
+        cls.manifest, cls.charts, cls.mode = generate(cls.source, "测试曲", "合成", cls.output)
+
+    def test_120_bpm_and_downbeat(self):
+        rhythm = self.rhythm
+        self.assertAlmostEqual(rhythm.bpm, 120, delta=0.05)
+        self.assertLessEqual(abs(math.remainder(rhythm.beats[0] - 0.500, 0.500)), 0.005)
+        self.assertEqual(rhythm.mode, "constant")
+        self.assertAlmostEqual(rhythm.beats[rhythm.downbeat], 0.500, delta=0.005)
+
+    def test_fractional_tempo(self):
+        source = self.root / "93.7.wav"
+        synthesize(source, 93.7)
+        _, mono = decode(source)
+        self.assertAlmostEqual(track_beats(mono).bpm, 93.7, delta=0.05)
+
+    def test_charts_on_grid(self):
+        counts = []
+        for d in DIFFICULTIES:
+            chart = self.charts[d]
+            with self.subTest(difficulty=d):
+                self.assertEqual(validate_chart(chart), [])
+                for note in chart["notes"]:
+                    # 独立使用合成信号的真实拍长和首拍，单位为毫秒。
+                    ms = round(note["t"] * 1000)
+                    self.assertLessEqual(abs(math.remainder(ms - 500, 125)), 2)
+                    self.assertLessEqual(note.get("end", note["t"]), 59)
+            counts.append(len(chart["notes"]))
+        self.assertLess(counts[0], counts[1])
+        self.assertLess(counts[1], counts[2])
+
+    def test_determinism(self):
+        second = self.root / "second.luoyin"
+        result = subprocess.run(
+            [sys.executable, "-m", "chartgen", str(self.source), "--title", "测试曲",
+             "--artist", "合成", "--out", str(second), "--seed", "20261220"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(result.stdout), {
+            "out": str(second), "bpm": self.manifest["bpm"],
+            "firstBeatSec": self.manifest["firstBeatSec"], "beatMode": self.mode,
+            "notes": {d: len(self.charts[d]["notes"]) for d in DIFFICULTIES},
+        })
+        self.assertEqual(hashlib.sha256(self.output.read_bytes()).digest(),
+                         hashlib.sha256(second.read_bytes()).digest())
+
+    def test_pack_round_trip(self):
+        packet = read_pack(self.output)
+        self.assertEqual(packet["manifest"], self.manifest)
+        self.assertEqual(packet["charts"], self.charts)
+        self.assertEqual(packet["audio"], self.wav)
+        self.assertEqual(self.manifest["songId"], hashlib.sha1(self.wav).hexdigest()[:16])
+        info = sf.info(BytesIO(packet["audio"]))
+        self.assertEqual((info.format, info.subtype, info.samplerate, info.channels),
+                         ("WAV", "PCM_16", 44100, 2))
+
+    def test_visible_notes_do_not_overlap(self):
+        for d in DIFFICULTIES:
+            chart = self.charts[d]
+            notes = chart["notes"]
+            paths = [path_samples(note) for note in notes]
+            for i, a in enumerate(notes):
+                until = round(a.get("end", a["t"]) * 1000) + 150
+                for j in range(i + 1, len(notes)):
+                    b = notes[j]
+                    if round(b["t"] * 1000) - chart["approachMs"] > until:
+                        break
+                    with self.subTest(difficulty=d, pair=(a["id"], b["id"])):
+                        p, q = (a["x"], a["y"]), (b["x"], b["y"])
+                        self.assertGreaterEqual(math.dist(p, q), 170)
+                        for center, path in ((p, paths[j]), (q, paths[i])):
+                            for point in path:
+                                self.assertGreaterEqual(math.dist(center, point), 120)
+
+
+class ValidationTests(unittest.TestCase):
+    def test_all_thirteen_rules(self):
+        valid = {
+            "formatVersion": 1, "difficulty": "normal", "level": 5, "approachMs": 900,
+            "notes": [
+                {"id": 1, "type": "hold", "t": 1.0, "x": 400, "y": 400, "dir": 0,
+                 "group": 1, "label": 1, "end": 2.0, "ticks": [1.35, 1.5],
+                 "path": [[400, 400], [500, 400]]},
+                {"id": 2, "type": "tap", "t": 2.15, "x": 700, "y": 210, "dir": 180,
+                 "group": 1, "label": 2},
+            ],
+        }
+        self.assertEqual(validate_chart(valid), [])
+        cases = [
+            (1, None, "formatVersion", 2), (1, None, "difficulty", "unknown"),
+            (1, None, "level", True), (2, None, "approachMs", 499),
+            (3, None, "notes", []), (3, 1, "id", 3), (3, 0, "t", 2.5),
+            (4, 0, "t", 0.999), (4, 0, "t", 1.0001), (5, 1, "t", 1.119),
+            (6, 1, "x", 1071), (6, 1, "y", 210.5),
+            (7, 1, "dir", 270), (7, 1, "dir", 360),
+            (8, 1, "group", 3), (8, 1, "label", 1),
+            (9, 1, "end", 3), (9, 1, "ticks", []), (9, 1, "path", []),
+            (10, 0, "end", 1.299), (10, 0, "ticks", []), (10, 0, "ticks", [1.5, 1.649]),
+            (10, 0, "ticks", [2]), (10, 0, "path", [[400, 400], [401, 401]]),
+            (10, 0, "path", [[401, 400], [550, 400]]),
+            (10, 0, "path", [[400, 400], [600, 800]]),
+            (11, 1, "t", 2.149), (12, 0, "path", [[400, 400], [490, 400]]),
+            (12, 0, "type", "slide"), (13, 0, "type", "unknown"),
+        ]
+        for rule, index, key, value in cases:
+            with self.subTest(rule=rule, key=key, value=value):
+                chart = copy.deepcopy(valid)
+                obj = chart if index is None else chart["notes"][index]
+                obj[key] = value
+                errors = validate_chart(chart)
+                self.assertTrue(any(e.startswith(f"规则{rule}：") for e in errors), errors)
