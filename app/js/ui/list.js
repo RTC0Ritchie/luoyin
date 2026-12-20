@@ -67,9 +67,10 @@ async function importFile(file, page, ctx) {
 
 export function mount(container, ctx) {
   const page = el('section', 'page library');
-  const input = el('input');
+  const input = el('input', 'import-input');
   input.type = 'file';
-  input.hidden = true;
+  input.tabIndex = -1;
+  input.setAttribute('aria-hidden', 'true');
   input.addEventListener('change', () => {
     const file = input.files[0];
     input.value = '';
