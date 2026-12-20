@@ -152,6 +152,10 @@ export function mountGame(container, { audioBuffer, chart, meta, settings, debug
         return;
       }
       if (phase !== 'resuming') return;
+      if (ctx.state !== 'running' || document.hidden) {
+        pause();
+        return;
+      }
     } else {
       songStartCtx += (performance.now() - pausedAt) / 1000;
       clock.setSongStart(songStartCtx);
@@ -200,7 +204,12 @@ export function mountGame(container, { audioBuffer, chart, meta, settings, debug
   let songStartCtx = (ctx ? ctx.currentTime : performance.now() / 1000) + 0.1 + LEAD_IN_SEC;
   clock.setSongStart(songStartCtx);
   audio?.playSong(audioBuffer, songStartCtx, () => exit('finished'));
-  frame();
-  if (document.hidden || (ctx && ctx.state !== 'running')) pause();
+  if (!document.hidden && ctx?.state === 'suspended') {
+    view.draw(ctx.currentTime - songStartCtx - offset + visualOffset, score.snapshot());
+    resume();
+  } else {
+    frame();
+    if (document.hidden || (ctx && ctx.state !== 'running')) pause();
+  }
   return { destroy };
 }

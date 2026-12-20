@@ -19,7 +19,7 @@ export function mountCalibration(container, { currentOffsetMs, onDone }) {
   const clock = createClockCore();
   const samples = [];
   const root = document.createElement('div');
-  root.style.cssText = 'width:100%;height:100%;display:flex;flex-direction:column;gap:32px;' +
+  root.style.cssText = 'position:relative;width:100%;height:100%;display:flex;flex-direction:column;gap:32px;' +
     'align-items:center;justify-content:center;color:white;text-align:center;touch-action:none;' +
     'user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;' +
     'background:linear-gradient(#0B1026,#1B1440);font:22px/1.6 ' + FONT + ';';
@@ -48,6 +48,7 @@ export function mountCalibration(container, { currentOffsetMs, onDone }) {
   }
 
   function tap(event) {
+    if (event.target.closest('button')) return;
     event.preventDefault();
     const time = clock.ctxTimeAt(eventTimeMs(event));
     if (!Number.isFinite(time) || ctx.state !== 'running') return;
@@ -57,7 +58,7 @@ export function mountCalibration(container, { currentOffsetMs, onDone }) {
   }
 
   function finish() {
-    circle.removeEventListener('pointerdown', tap);
+    root.removeEventListener('pointerdown', tap);
     audio.destroy();
     const retry = makeButton('重试', start);
     if (samples.length < 10) {
@@ -87,7 +88,10 @@ export function mountCalibration(container, { currentOffsetMs, onDone }) {
   }
 
   async function start() {
-    root.replaceChildren(circle);
+    const cancel = makeButton('取消', () => done(null));
+    cancel.style.position = 'absolute';
+    cancel.style.bottom = '32px';
+    root.replaceChildren(circle, cancel);
     resize();
     if (ctx.state !== 'running') await ctx.resume();
     if (destroyed) return;
@@ -95,7 +99,7 @@ export function mountCalibration(container, { currentOffsetMs, onDone }) {
     samples.length = 0;
     firstBeat = ctx.currentTime + 0.1;
     for (let i = 0; i < BEATS; i++) audio.beat(firstBeat + i * PERIOD);
-    circle.addEventListener('pointerdown', tap, { passive: false });
+    root.addEventListener('pointerdown', tap, { passive: false });
     frame();
   }
 
@@ -104,7 +108,7 @@ export function mountCalibration(container, { currentOffsetMs, onDone }) {
     destroyed = true;
     cancelAnimationFrame(frameId);
     observer.disconnect();
-    circle.removeEventListener('pointerdown', tap);
+    root.removeEventListener('pointerdown', tap);
     audio.destroy();
     root.remove();
   }

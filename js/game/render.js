@@ -344,6 +344,10 @@ export function createRenderer(container, chart, meta, settings, judge, controls
     if (!scale) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(background, 0, 0);
+    if (state.feverActive) {
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     ctx.setTransform(scale, 0, 0, scale, left, top);
 
     while (first < slots.length && judge.noteState(first + 1) === 'done') first++;
@@ -371,10 +375,6 @@ export function createRenderer(container, chart, meta, settings, judge, controls
       drawBall(ctx, visible[i], time, chart.approachMs, sprites);
     }
     drawEffects(ctx, effects, time, sprites);
-    if (state.feverActive) {
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
-      ctx.fillRect(-left / scale, -top / scale, canvas.width / scale, canvas.height / scale);
-    }
     drawStatus(ctx, state, time, meta.durationSec, comboAt);
     if (time >= -LEAD_IN_SEC && time < 0) {
       ctx.globalAlpha = clamp(-time / 0.5);
