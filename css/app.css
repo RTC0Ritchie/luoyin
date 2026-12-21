@@ -123,7 +123,10 @@ h1 { font-size: 34px; line-height: 1.25; }
   padding-bottom: clamp(20px, 3.5vh, 32px);
   border-bottom: 1px solid var(--line);
 }
+.library-header .actions { flex: none; }
+.library-header .button { height: 56px; }
 .wordmark { font-size: 42px; font-weight: 800; letter-spacing: .1em; }
+.select-count { font-size: 34px; font-weight: 700; }
 .import::before { content: "+"; font-size: 28px; line-height: 1; font-weight: 500; }
 .import-input {
   position: absolute;
@@ -202,6 +205,30 @@ h1 { font-size: 34px; line-height: 1.25; }
 }
 .song-row:focus-visible { outline-offset: -3px; }
 .song-row:last-child { margin-bottom: var(--edge); }
+.selecting .song-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.check { display: none; }
+.selecting .check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 2px solid rgba(255, 255, 255, .5);
+  border-radius: 50%;
+}
+.song-row[aria-pressed="true"] { border-color: var(--accent); }
+.song-row[aria-pressed="true"] .check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.song-row[aria-pressed="true"] .check::after {
+  content: "";
+  width: 7px;
+  height: 13px;
+  border: solid var(--night);
+  border-width: 0 3px 3px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
 .song-name { display: grid; min-width: 0; gap: 3px; font-size: 17px; color: var(--secondary); }
 .song-name strong { font-size: 26px; color: #FFFFFF; }
 .timing, .badges, .byline { display: inline-flex; align-items: center; }
@@ -374,6 +401,21 @@ h1 { font-size: 34px; line-height: 1.25; }
 }
 .dialog::backdrop { background: rgba(11, 16, 38, .78); }
 .dialog-message { overflow-wrap: anywhere; font-size: 22px; line-height: 1.6; }
+.dialog-details {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  text-align: left;
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.dialog-details li + li { margin-top: 8px; }
 .dialog .actions { margin-top: 28px; }
 .dialog .button { min-width: 134px; }
 

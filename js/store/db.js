@@ -125,10 +125,19 @@ export function clearScores(songId) {
 }
 
 export function deleteSong(songId) {
+  return deleteSongs([songId]);
+}
+
+export function deleteSongs(songIds) {
+  if (!songIds.length) return Promise.resolve();
   return transact(['songs', 'audio', 'scores'], 'readwrite', tx => {
-    tx.objectStore('songs').delete(songId);
-    tx.objectStore('audio').delete(songId);
-    deleteScores(tx, songId);
+    const songs = tx.objectStore('songs');
+    const audio = tx.objectStore('audio');
+    for (const songId of songIds) {
+      songs.delete(songId);
+      audio.delete(songId);
+      deleteScores(tx, songId);
+    }
   });
 }
 
