@@ -10,10 +10,10 @@ from scipy import signal
 import soundfile as sf
 
 from . import APPROACH_MS, DIFFICULTIES, SAMPLE_RATE
-from .beats import build_grid, track_beats
+from .beats import BEAT_MODES, TEMPO_SCALES, build_grid, track_beats, validate_beat_options
 from .decode import decode
 from .layout import layout
-from .pack import json_bytes, make_manifest, write_pack
+from .pack import CATEGORIES, json_bytes, make_manifest, write_pack
 from .sections import bar_features, section_bounds, section_length, section_phase
 from .select import select_notes
 from .sync import make_sync
@@ -52,6 +52,9 @@ def _debug(directory, mono, rhythm, charts, heads, details):
         "bpm": round(rhythm.bpm, 2),
         "firstBeatSec": round(rhythm.first_beat, 3),
         "beatMode": rhythm.mode,
+        "halfBeatRatio": (round(rhythm.half_beat_ratio, 3)
+                          if rhythm.half_beat_ratio is not None else None),
+        "beatShift": rhythm.beat_shift,
         **details,
         "reliableWindows": rhythm.reliable_windows,
         "totalWindows": rhythm.total_windows,
@@ -76,7 +79,8 @@ def _debug(directory, mono, rhythm, charts, heads, details):
 
 
 def generate(source, title, artist, out, seed="20261220", debug_dir=None, *,
-             section_bars=None, section_start=None, audio="mp3", audio_quality=4):
+             section_bars=None, section_start=None, audio="mp3", audio_quality=4,
+             category=None, tempo_scale=1, beat_shift=None, beat_mode="grid"):
     if section_bars is not None and (type(section_bars) is not int or not 1 <= section_bars <= 64):
         raise ValueError("--section-bars 必须为 1 到 64 的整数")
     if section_start is not None and (not math.isfinite(section_start) or section_start < 0):
@@ -84,7 +88,7 @@ def generate(source, title, artist, out, seed="20261220", debug_dir=None, *,
     if Path(source).resolve() == Path(out).resolve():
         raise ValueError("歌曲包路径不能与输入音频相同")
     audio_bytes, mono = decode(source, audio=audio, audio_quality=audio_quality)
-    rhythm = track_beats(mono)
+    rhythm = track_beats(mono, tempo_scale=tempo_scale, beat_shift=beat_shift, beat_mode=beat_mode)
     grid = build_grid(mono, rhythm)
     bars = grid.times[::16]
     active = np.flatnonzero(grid.intensity >= 0)
@@ -115,11 +119,14 @@ def generate(source, title, artist, out, seed="20261220", debug_dir=None, *,
             raise ValueError(f"{d} 谱面自检失败，" + "；".join(errors))
     sync = make_sync(mono) if audio == "mp3" else None
     manifest = make_manifest(audio_bytes, title, artist, len(mono) / SAMPLE_RATE,
-                             round(rhythm.bpm, 2), rhythm.first_beat, seed, charts, sync=sync)
+                             round(rhythm.bpm, 2), rhythm.first_beat, seed, charts,
+                             sync=sync, category=category)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     write_pack(out, manifest, audio_bytes, charts)
     if debug_dir is not None:
         details = {
+            "category": category,
+            "tempoScale": tempo_scale,
             "audio": audio,
             "audioBytes": len(audio_bytes),
             "sectionBars": section_bars,
@@ -149,7 +156,15 @@ def main():
     parser.add_argument("--section-start", type=float, metavar="秒")
     parser.add_argument("--audio", choices=("mp3", "wav"), default="mp3")
     parser.add_argument("--audio-quality", type=int, choices=range(10), default=4, metavar="N")
+    parser.add_argument("--category", choices=CATEGORIES)
+    parser.add_argument("--tempo-scale", type=float, choices=TEMPO_SCALES, default=1)
+    parser.add_argument("--beat-shift", type=float, metavar="拍数")
+    parser.add_argument("--beat-mode", choices=BEAT_MODES, default="grid")
     args = parser.parse_args()
+    try:
+        validate_beat_options(args.tempo_scale, args.beat_shift, args.beat_mode)
+    except ValueError as exc:
+        parser.error(str(exc))
     try:
         manifest, charts, mode = generate(**vars(args))
     except Exception as exc:

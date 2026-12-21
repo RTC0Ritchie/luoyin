@@ -137,8 +137,11 @@ def _long_note(head, nxt, kind, grid, period, duration):
         head.kind = kind
         head.length = length
         head.end = end
-        head.ticks = [round(float(grid.times[head.slot + i]), 3)
-                      for i in range(tick_step, length, tick_step)]
+        head.ticks = []
+        for i in range(tick_step, length, tick_step):
+            tick = round(float(grid.times[head.slot + i]), 3)
+            if not head.ticks or tick - head.ticks[-1] >= 0.150 - 1e-9:
+                head.ticks.append(tick)
         head.long_slide = kind == "slide" and length == 2 * short
         return
 

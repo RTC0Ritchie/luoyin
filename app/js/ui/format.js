@@ -1,3 +1,25 @@
+import { libraryTabs } from '../store/settings.js';
+
+export { libraryTabs };
+
+export function tabName(key) {
+  return { all: '全部', western: '欧美', jk: '日韩', chinese: '华语', instrumental: '纯音乐' }[key];
+}
+
+export function songTab(manifest) {
+  const { category } = manifest;
+  return libraryTabs.includes(category, 1) ? category : null;
+}
+
+export function tabCounts(songs) {
+  const counts = { all: songs.length, western: 0, jk: 0, chinese: 0, instrumental: 0 };
+  for (const { manifest } of songs) {
+    const key = songTab(manifest);
+    if (key) counts[key]++;
+  }
+  return counts;
+}
+
 export function formatDuration(sec) {
   const seconds = Math.round(sec);
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');

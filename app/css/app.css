@@ -96,7 +96,7 @@ h1 { font-size: 34px; line-height: 1.25; }
 .button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .button:active { opacity: .76; }
 .button:disabled { opacity: .4; cursor: default; }
-.primary, .output-choice[aria-pressed="true"], .update-banner {
+.primary, .output-choice[aria-pressed="true"], .tab[aria-pressed="true"], .update-banner {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--night);
@@ -145,9 +145,26 @@ h1 { font-size: 34px; line-height: 1.25; }
   stroke-linejoin: round;
 }
 .update-banner { margin-bottom: 20px; flex: none; }
+.tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 12px;
+  margin-top: 18px;
+}
+.tab {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+  font-size: 17px;
+}
+.tab-count { font-size: 15px; font-weight: 400; opacity: .7; }
+.tab-empty { text-align: center; padding: 48px 0; color: var(--secondary); }
 .song-list {
   flex: 1;
   min-height: 0;
+  padding-bottom: var(--edge);
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -204,7 +221,6 @@ h1 { font-size: 34px; line-height: 1.25; }
   font-weight: 400;
 }
 .song-row:focus-visible { outline-offset: -3px; }
-.song-row:last-child { margin-bottom: var(--edge); }
 .selecting .song-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
 .check { display: none; }
 .selecting .check {

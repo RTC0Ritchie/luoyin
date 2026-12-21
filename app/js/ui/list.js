@@ -1,5 +1,8 @@
 import { button, difficulties, el, group, songTiming } from './dom.js';
-import { difficultyName, importErrorText, importSummary, isQuotaExceededError } from './format.js';
+import {
+  difficultyName, importErrorText, importSummary, isQuotaExceededError,
+  libraryTabs, songTab, tabCounts, tabName,
+} from './format.js';
 import { showDialog } from './dialog.js';
 
 function gear() {
@@ -32,6 +35,8 @@ function emptyList() {
 function songRow({ songId, manifest }, best, onClick) {
   const row = button('', onClick, 'song-row');
   row.dataset.songId = songId;
+  const tab = songTab(manifest);
+  if (tab) row.dataset.tab = tab;
   const check = el('span', 'check');
   check.setAttribute('aria-hidden', 'true');
   const name = el('span', 'song-name');
@@ -117,7 +122,6 @@ export function mount(container, ctx) {
   });
   const title = el('h1', 'wordmark', '落音');
   const manage = button('管理', () => setSelecting(true), 'secondary manage');
-  manage.hidden = true;
   const settings = button('设置', () => ctx.showSettings(), 'secondary settings-link');
   settings.prepend(gear());
   const actions = group('actions', button('导入歌曲包', () => input.click(), 'primary import'), manage, settings);
@@ -129,26 +133,66 @@ export function mount(container, ctx) {
   const selectionActions = group('actions', selectAll, remove, done);
   const header = el('header', 'library-header');
   header.append(title, actions);
+  const tabs = group('tabs');
+  for (const key of libraryTabs) {
+    const tab = button(tabName(key), () => selectTab(key), 'tab');
+    tab.dataset.tab = key;
+    tab.append(el('span', 'tab-count', '0'));
+    tabs.append(tab);
+  }
+  manage.hidden = tabs.hidden = true;
   const list = group('song-list');
-  page.append(ctx.updateBanner, header, input, list);
+  const rows = list.getElementsByClassName('song-row');
+  const tabEmpty = el('p', 'tab-empty', '这一栏还没有歌曲。');
+  let visibleRows = [];
+  page.append(ctx.updateBanner, header, tabs, list, input);
   container.append(page);
+
+  function updateTab() {
+    const key = ctx.settings.libraryTab;
+    for (const tab of tabs.children) {
+      tab.setAttribute('aria-pressed', String(tab.dataset.tab === key));
+    }
+    visibleRows = [];
+    for (const row of rows) {
+      row.hidden = key !== 'all' && row.dataset.tab !== key;
+      if (!row.hidden) visibleRows.push(row);
+    }
+    if (rows.length && !visibleRows.length) list.append(tabEmpty);
+    else tabEmpty.remove();
+  }
+
+  function selectTab(key) {
+    const changed = ctx.settings.libraryTab !== key;
+    ctx.settings.libraryTab = key;
+    ctx.save();
+    updateTab();
+    if (changed && page.classList.contains('selecting')) clearSelection();
+    list.scrollTop = 0;
+  }
 
   function updateSelection() {
     count.textContent = `已选 ${selected.size} 首`;
-    selectAll.textContent = selected.size === list.childElementCount ? '取消全选' : '全选';
+    selectAll.disabled = visibleRows.length === 0;
+    selectAll.textContent = visibleRows.length && selected.size === visibleRows.length ? '取消全选' : '全选';
     remove.disabled = selected.size === 0;
+  }
+
+  function clearSelection() {
+    selected.clear();
+    for (const row of rows) row.setAttribute('aria-pressed', 'false');
+    updateSelection();
   }
 
   function setSelecting(selecting) {
     page.classList.toggle('selecting', selecting);
-    selected.clear();
     if (selecting) {
       header.replaceChildren(count, selectionActions);
-      for (const row of list.children) row.setAttribute('aria-pressed', 'false');
-      updateSelection();
+      clearSelection();
     } else {
+      selected.clear();
       header.replaceChildren(title, actions);
-      for (const row of list.children) row.removeAttribute('aria-pressed');
+      for (const row of rows) row.removeAttribute('aria-pressed');
     }
   }
 
@@ -170,8 +214,8 @@ export function mount(container, ctx) {
   }
 
   function toggleAll() {
-    const value = selected.size !== list.childElementCount;
-    for (const row of list.children) setSelected(row, value);
+    const value = selected.size !== visibleRows.length;
+    for (const row of visibleRows) setSelected(row, value);
     updateSelection();
   }
 
@@ -199,7 +243,7 @@ export function mount(container, ctx) {
     }
     progress.close();
     setSelecting(false);
-    manage.hidden = true;
+    manage.hidden = tabs.hidden = true;
     list.replaceChildren();
     load().catch(showLoadError);
   }
@@ -218,14 +262,20 @@ export function mount(container, ctx) {
     }
     const songs = await ctx.db.listSongs();
     if (!page.isConnected) return;
+    const counts = tabCounts(songs);
+    for (const tab of tabs.children) {
+      tab.querySelector('.tab-count').textContent = counts[tab.dataset.tab];
+    }
     if (!songs.length) {
       if (!list.childElementCount) list.append(emptyList());
+      updateTab();
       return;
     }
     const best = await Promise.all(songs.map(song => ctx.db.bestScores(song.songId)));
     if (!page.isConnected) return;
     list.replaceChildren(...songs.map((song, i) => songRow(song, best[i], onRowClick)));
-    manage.hidden = false;
+    updateTab();
+    manage.hidden = tabs.hidden = false;
   }
   load(ctx.opening).catch(showLoadError);
   return {

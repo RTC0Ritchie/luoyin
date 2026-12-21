@@ -3,7 +3,28 @@ import assert from 'node:assert/strict';
 import { parsePack } from '../../app/js/core/pack.js';
 import {
   deviationText, difficultyName, formatBpm, formatDuration, formatScore, importErrorText, importSummary,
+  libraryTabs, songTab, tabCounts, tabName,
 } from '../../app/js/ui/format.js';
+
+test('歌曲分栏的顺序和中文名称', () => {
+  assert.deepEqual(libraryTabs, ['all', 'western', 'jk', 'chinese', 'instrumental']);
+  assert.deepEqual(libraryTabs.map(tabName), ['全部', '欧美', '日韩', '华语', '纯音乐']);
+});
+
+test('歌曲只接受四种分类，缺失或无效时不分栏', () => {
+  assert.equal(songTab({ category: 'jk' }), 'jk');
+  assert.equal(songTab({}), null);
+  assert.equal(songTab({ category: 'rock' }), null);
+  assert.equal(songTab({ category: 'all' }), null);
+});
+
+test('分栏计数把未分类和分类无效的歌曲只计入全部', () => {
+  const songs = [
+    { category: 'western' }, { category: 'jk' }, { category: 'jk' },
+    {}, { category: 'rock' }, { category: 'instrumental' },
+  ].map(manifest => ({ manifest }));
+  assert.deepEqual(tabCounts(songs), { all: 6, western: 1, jk: 2, chinese: 0, instrumental: 1 });
+});
 
 test('时长先四舍五入到秒再进位，秒数补足两位', () => {
   assert.equal(formatDuration(0), '0:00');

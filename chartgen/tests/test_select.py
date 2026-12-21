@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from chartgen.beats import Grid
-from chartgen.select import _pick_heads
+from chartgen.select import Head, _long_note, _pick_heads
 
 
 def pick(salience, intensity, difficulty="hard"):
@@ -14,6 +14,27 @@ def pick(salience, intensity, difficulty="hard"):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_long_note_ticks_on_uneven_grid(self):
+        steps = np.full(16, 0.125)
+        steps[4:8] = 0.060
+        steps[8:12] = 0.0749  # 半拍 0.1498 秒，时刻取三位小数后间隔为 0.150 秒。
+        times = 1 + np.r_[0, steps.cumsum()]
+        grid = Grid(times, np.ones(16), np.array([1]))
+        head = Head(0, 1.0)
+        _long_note(head, None, "hold", grid, 0.5, times[-1] + 1)
+
+        self.assertGreaterEqual(len(head.ticks), 1)
+        self.assertTrue(all(head.t < tick < head.end for tick in head.ticks))
+        self.assertTrue(all(b - a >= 0.150 - 1e-9 for a, b in zip(head.ticks, head.ticks[1:])))
+        self.assertEqual(head.ticks, [1.25, 1.5, 1.74, 1.89])
+
+    def test_long_note_ticks_unchanged_on_uniform_grid(self):
+        times = 1 + np.arange(17) * 0.125
+        grid = Grid(times, np.ones(16), np.array([1]))
+        head = Head(0, 1.0)
+        _long_note(head, None, "hold", grid, 0.5, times[-1] + 1)
+        self.assertEqual(head.ticks, [1.25, 1.5, 1.75, 2.0, 2.25])
+
     def test_sixteenth_run_skips_candidate_without_spending_quota(self):
         salience = np.zeros(16)
         salience[[0, 2, 4, 6]] = 1

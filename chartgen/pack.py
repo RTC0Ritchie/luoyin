@@ -10,6 +10,7 @@ from . import DIFFICULTIES, SAMPLE_RATE
 _PREFIX = struct.Struct("<8sII")
 _MAGIC = b"LUOYINPK"
 _CHART_NAMES = tuple(f"chart_{d}.json" for d in DIFFICULTIES)
+CATEGORIES = ("western", "jk", "chinese", "instrumental")
 
 
 def _audio_name(manifest):
@@ -25,11 +26,12 @@ def json_bytes(obj) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def make_manifest(audio, title, artist, duration, bpm, first_beat, seed, charts, *, sync=None):
+def make_manifest(audio, title, artist, duration, bpm, first_beat, seed, charts, *,
+                  sync=None, category=None):
     audio_info = {}
     if sync is not None:
         audio_info["audio"] = {"entry": "audio.mp3", "codec": "mp3", "sync": sync}
-    return {
+    manifest = {
         "format": "luoyin-pack",
         "formatVersion": 2 if sync is not None else 1,
         "songId": hashlib.sha1(audio).hexdigest()[:16],
@@ -51,6 +53,11 @@ def make_manifest(audio, title, artist, duration, bpm, first_beat, seed, charts,
             for d in DIFFICULTIES
         },
     }
+    if category is not None:
+        if category not in CATEGORIES:
+            raise ValueError("--category 必须为 western、jk、chinese 或 instrumental")
+        manifest["category"] = category
+    return manifest
 
 
 def write_pack(path, manifest, audio, charts):

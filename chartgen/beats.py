@@ -10,12 +10,14 @@ from scipy import signal
 from . import SAMPLE_RATE
 
 HOP = 256
+TEMPO_SCALES = (0.5, 1, 2)
+BEAT_MODES = ("grid", "tracked")
 
 
 @dataclass
 class Rhythm:
     bpm: float
-    first_beat: float  # 修正后恒定网格的相位，分段模式下可与 beats[0] 不同
+    first_beat: float  # 网格模式为修正后的相位，跟随模式为 beats[0]
     beats: np.ndarray
     mode: str
     downbeat: int  # beats 中第一个小节首拍的下标
@@ -25,6 +27,8 @@ class Rhythm:
     total_windows: int
     residual_median_ms: float | None
     residual_p90_ms: float | None
+    half_beat_ratio: float | None = None
+    beat_shift: float | None = None
 
     @property
     def period(self):
@@ -37,6 +41,17 @@ class Grid:
     times: np.ndarray
     salience: np.ndarray
     intensity: np.ndarray  # 每小节 -1 静音，0 低，1 中，2 高
+
+
+def validate_beat_options(tempo_scale, beat_shift, beat_mode):
+    if tempo_scale not in TEMPO_SCALES:
+        raise ValueError("--tempo-scale 必须为 0.5、1 或 2")
+    if beat_shift is not None and not -1 < beat_shift < 1:
+        raise ValueError("--beat-shift 必须大于 -1 且小于 1")
+    if beat_mode not in BEAT_MODES:
+        raise ValueError("--beat-mode 必须为 grid 或 tracked")
+    if beat_mode == "tracked" and (tempo_scale != 1 or beat_shift is not None):
+        raise ValueError("--beat-mode tracked 不能与非 1 的 --tempo-scale 或 --beat-shift 同时使用")
 
 
 def mean_energy(mono, start, end):
@@ -103,13 +118,18 @@ def _peak_position(values, peak):
     return peak + (v * rise - u * fall) / (2 * (rise + fall))
 
 
-def _fine_peak(fine, phase, period, radius):
-    """相位相对片段起点，返回峰的偏移（秒）、显著度及是否位于搜索范围内部。"""
+def _smooth_fold(fine, phase, period):
+    """将相位放在中间一格，按一拍折叠并做环形平滑。"""
     size = round(period * 1000)
     offsets = np.arange(size) - size // 2
     beats = np.arange(phase % period - period, len(fine) / 1000 + period, period)
     folded = _fold(fine, 1000, beats, offsets / 1000)
-    smoothed = np.convolve(np.pad(folded, 2, mode="wrap"), np.ones(5) / 5, mode="valid")
+    return np.convolve(np.pad(folded, 2, mode="wrap"), np.ones(5) / 5, mode="valid")
+
+
+def _fine_peak(smoothed, radius):
+    """返回峰相对中心的偏移（秒）、显著度及是否位于搜索范围内部。"""
+    size = len(smoothed)
     radius = int(radius * 1000)
     search = smoothed[size // 2 - radius:size // 2 + radius + 1]
     peak = int(search.argmax())
@@ -119,12 +139,33 @@ def _fine_peak(fine, phase, period, radius):
     return shift, search[peak] / smoothed.mean(), 0 < peak < len(search) - 1
 
 
-def _phase(onset, fine, duration, period):
+def _half_beat(smoothed, phase, period, beat_shift=None, *, origin=0.0):
+    """origin 是折叠曲线第 0 格的时刻。即使指定了偏移，也测量原相位的峰值比。"""
+    times = origin + np.arange(len(smoothed)) / 1000
+    # 环上的最短距离在原相位为 0，在反拍为 P/2，两处的窗口均可跨过首尾。
+    distance = abs((times - phase + period / 2) % period - period / 2)
+    radius = 0.025 + 1e-12  # 包含恰好相距 25 ms 的格点
+    a = smoothed[distance <= radius].max()
+    opposite = np.flatnonzero(distance >= period / 2 - radius)
+    peak = opposite[smoothed[opposite].argmax()]
+    b = smoothed[peak]
+    ratio = float(b / a) if a > 0 else 0.0
+    if beat_shift is not None:
+        return float((phase + beat_shift * period) % period), ratio, beat_shift
+    if b > 0 and b >= 1.25 * a:
+        return float(times[peak] % period), ratio, 0.5
+    return phase, ratio, 0.0
+
+
+def _phase(onset, fine, duration, period, beat_shift):
     base = np.arange(0, duration, period)
     phases = np.arange(0, period, 0.001)
     coarse = phases[_fold(onset, SAMPLE_RATE / HOP, base, phases).argmax()]
-    shift, _, _ = _fine_peak(fine, coarse, period, period / 4)
-    return float((coarse + shift) % period)
+    smoothed = _smooth_fold(fine, coarse, period)
+    shift, _, _ = _fine_peak(smoothed, period / 4)
+    phase = float((coarse + shift) % period)
+    return _half_beat(smoothed, phase, period, beat_shift,
+                      origin=coarse - (len(smoothed) // 2) / 1000)
 
 
 def _measure_windows(fine, duration, phase, period):
@@ -137,8 +178,8 @@ def _measure_windows(fine, duration, phase, period):
     radius = min(period / 4, 0.060)
     for i, (start, stop) in enumerate(zip(indices, indices[1:])):
         # 以上个可靠窗口为中心，端点上的峰不能用于累计偏移或拟合。
-        shift, rho, interior = _fine_peak(fine[start:stop], phase + delta - start / 1000,
-                                          period, radius)
+        smoothed = _smooth_fold(fine[start:stop], phase + delta - start / 1000, period)
+        shift, rho, interior = _fine_peak(smoothed, radius)
         if rho >= 2.0 and interior:
             delta += shift
             centers.append((edges[i] + edges[i + 1]) / 2)
@@ -158,16 +199,84 @@ def _correct_grid(phase, period, centers, shifts):
     return phase, period, residuals
 
 
-def track_beats(mono) -> Rhythm:
+def _local_offsets(beats, fine):
+    """T3 一遍，返回可靠拍的下标和对应的偏移（秒）。"""
+    indices = np.arange(len(beats))
+    positions = beats[:, None] * 1000 + np.arange(-150, 151)
+    values = np.interp(positions, np.arange(len(fine)), fine, left=0, right=0)
+    # 每列为同一偏移，前缀和相减得到 [i-8, i+8] 内所有拍的总和。
+    prefix = np.pad(values.cumsum(axis=0), ((1, 0), (0, 0)))
+    sums = prefix[np.minimum(indices + 9, len(beats))] - prefix[np.maximum(indices - 8, 0)]
+    smoothed = signal.convolve(sums, np.ones((1, 5)) / 5, mode="same", method="direct")
+    search = smoothed[:, 90:211]  # -60 到 +60 ms
+    peaks = search.argmax(axis=1)
+    reliable = np.flatnonzero((peaks > 0) & (peaks < 120)
+                              & (search[indices, peaks] >= 2 * smoothed.mean(axis=1)))
+    return reliable, (peaks[reliable] - 60) / 1000
+
+
+def _tracked_beats(onset, fine, duration):
+    # T1、T2：逐帧速度和粗拍点。
+    tempo = librosa.feature.tempo(onset_envelope=onset, sr=SAMPLE_RATE, hop_length=HOP,
+                                  aggregate=None, std_bpm=1.0, ac_size=8.0)
+    tempo = signal.medfilt(tempo, kernel_size=2 * (2 * SAMPLE_RATE // HOP) + 1)
+    _, frames = librosa.beat.beat_track(onset_envelope=onset, sr=SAMPLE_RATE, hop_length=HOP,
+                                        bpm=tempo, tightness=100, trim=False)
+    if len(frames) < 16:
+        raise ValueError("跟随模式检测到的粗拍点不足 16 个")
+    beats = frames * HOP / SAMPLE_RATE
+
+    # T3：每一遍都用当前全部拍点重新对齐，只统计第二遍的可靠拍。
+    reliable_count = 0
+    for iteration in range(2):
+        reliable, offsets = _local_offsets(beats, fine)
+        if iteration == 1:
+            reliable_count = len(reliable)
+        if len(reliable) < 4:
+            break
+        beats += np.interp(np.arange(len(beats)), reliable, offsets)
+
+    # T4：在拍点附近吸附到足够突出的精细起音峰。
+    curve = np.convolve(fine, np.ones(5) / 5, mode="same")
+    for i, k in enumerate(np.rint(beats * 1000).astype(int)):
+        if k - 20 < 0 or k + 20 >= len(curve):
+            continue
+        window = curve[k - 20:k + 21]
+        peak = int(window.argmax())
+        if 0 < peak < 40 and window[peak] >= np.percentile(curve[max(0, k - 4000):k + 4000], 97):
+            beats[i] = (k - 20 + peak) / 1000
+
+    # T5：相邻间距以最后保留的拍为准，完成去重后再裁剪。
+    kept = []
+    for t in np.sort(beats):
+        if not kept or t - kept[-1] >= 0.2:
+            kept.append(t)
+    beats = np.asarray(kept)
+    return beats[(beats >= 0) & (beats < duration)], reliable_count
+
+
+def _downbeat(beats, low):
+    bass = np.interp(beats * 1000, np.arange(len(low)), low)
+    return int(np.argmax([bass[i::4].sum() for i in range(4)]))
+
+
+def track_beats(mono, *, tempo_scale=1, beat_shift=None, beat_mode="grid") -> Rhythm:
+    validate_beat_options(tempo_scale, beat_shift, beat_mode)
     duration = len(mono) / SAMPLE_RATE
     if duration <= 2:
         raise ValueError("音频太短，首尾各需留出 1 秒")
     onset = librosa.onset.onset_strength(y=mono, sr=SAMPLE_RATE, hop_length=HOP).astype(float)
     if not onset.any():
         raise ValueError("音频中没有检测到起音")
-    period = 60 / _tempo(onset)
     fine, low = _fine_onsets(mono)
-    phase = _phase(onset, fine, duration, period)
+    if beat_mode == "tracked":
+        beats, reliable = _tracked_beats(onset, fine, duration)
+        bpm = float(60 / np.median(np.diff(beats)))
+        return Rhythm(bpm, float(beats[0]), beats, "tracked", _downbeat(beats, low),
+                      onset, fine, reliable, len(beats), None, None)
+
+    period = 60 / (_tempo(onset) * tempo_scale)
+    phase, ratio, applied_shift = _phase(onset, fine, duration, period, beat_shift)
     centers, shifts, total = _measure_windows(fine, duration, phase, period)
     phase, period, residuals = _correct_grid(phase, period, centers, shifts)
     median_ms = p90_ms = None
@@ -184,10 +293,8 @@ def track_beats(mono) -> Rhythm:
         base = phase + np.arange(-extra, count + extra) * period
         beats = base + np.interp(base, centers, residuals)
         beats = beats[(beats >= 0) & (beats < duration)]
-    bass = np.interp(beats * 1000, np.arange(len(low)), low)
-    downbeat = int(np.argmax([bass[i::4].sum() for i in range(4)]))
-    return Rhythm(60 / period, phase, beats, mode, downbeat, onset, fine,
-                  len(centers), total, median_ms, p90_ms)
+    return Rhythm(60 / period, phase, beats, mode, _downbeat(beats, low), onset, fine,
+                  len(centers), total, median_ms, p90_ms, ratio, applied_shift)
 
 
 def _salience(onset, times, duration):

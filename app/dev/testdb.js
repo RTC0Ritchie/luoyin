@@ -22,7 +22,7 @@ function testWav(sample) {
   return wav;
 }
 
-export async function makePack({ title = '存储自测', sample = 0, changeChart = false } = {}) {
+export async function makePack({ title = '存储自测', sample = 0, changeChart = false, category } = {}) {
   const response = await fetch('../../tests/fixtures/chart_small.json');
   const fixture = await response.json();
   const wav = testWav(sample);
@@ -34,6 +34,7 @@ export async function makePack({ title = '存储自测', sample = 0, changeChart
     generator: { name: 'luoyin-chartgen', version: '1.0.0', seed: '20261220' },
     charts: {},
   };
+  if (category !== undefined) manifest.category = category;
   const approachMs = { easy: 1100, normal: 900, hard: 800 };
   const charts = difficulties.map(difficulty => {
     const entry = `chart_${difficulty}.json`;

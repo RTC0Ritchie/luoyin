@@ -20,6 +20,7 @@ test('默认设置完整，每次创建的嵌套字段相互独立', () => {
     calibrated: { speaker: false, bluetooth: false },
     calibPromptShown: { speaker: false, bluetooth: false },
     visualOffsetMs: 0, topMarginPx: 16, hitSound: null, showEarlyLate: true, missShield: 0,
+    libraryTab: 'all',
   };
   const settings = defaultSettings();
   assert.deepEqual(settings, expected);
@@ -49,8 +50,18 @@ test('只替换缺失或错误的字段，保留同组的有效字段', () => {
     calibrated: { speaker: true, bluetooth: false },
     calibPromptShown: { speaker: false, bluetooth: true },
     visualOffsetMs: 0, topMarginPx: 16, hitSound: null, showEarlyLate: false, missShield: 0,
+    libraryTab: 'all',
   });
   assert.deepEqual(loadSettings(storageWith('{"audioOffsetMs":null,"showEarlyLate":1}')), defaultSettings());
+});
+
+test('歌曲列表记住分栏，缺省或无效时回到全部', () => {
+  const storage = storageWith(null);
+  assert.equal(defaultSettings().libraryTab, 'all');
+  for (const [libraryTab, expected] of [['jk', 'jk'], ['rock', 'all'], [2, 'all']]) {
+    saveSettings(storage, { ...defaultSettings(), libraryTab });
+    assert.equal(loadSettings(storage).libraryTab, expected);
+  }
 });
 
 test('顶部留白默认 16 px，只读取有限数字并夹到 0 到 80', () => {
