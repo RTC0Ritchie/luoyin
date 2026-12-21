@@ -1,72 +1,8 @@
 import {
-  openDb, listSongs, getSong, getAudio, setSongOffset, addScore, bestScores, deleteSong,
+  openDb, listSongs, getSong, getAudio, setSongOffset, addScore, bestScores, deleteSong, deleteSongs,
 } from '../js/store/db.js';
 import { importPackBuffer } from '../js/store/importer.js';
-
-const encoder = new TextEncoder();
-const jsonBytes = obj => encoder.encode(JSON.stringify(obj));
-const difficulties = ['easy', 'normal', 'hard'];
-
-function silentWav() {
-  const dataSize = 2 * 44100 * 4;
-  const wav = new Uint8Array(44 + dataSize);
-  const view = new DataView(wav.buffer);
-  wav.set(encoder.encode('RIFF'));
-  view.setUint32(4, 36 + dataSize, true);
-  wav.set(encoder.encode('WAVEfmt '), 8);
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 2, true);
-  view.setUint32(24, 44100, true);
-  view.setUint32(28, 44100 * 4, true);
-  view.setUint16(32, 4, true);
-  view.setUint16(34, 16, true);
-  wav.set(encoder.encode('data'), 36);
-  view.setUint32(40, dataSize, true);
-  return wav;
-}
-
-async function makePack(changeChart = false) {
-  const response = await fetch('../../tests/fixtures/chart_small.json');
-  const fixture = await response.json();
-  const wav = silentWav();
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-1', wav));
-  const songId = Array.from(hash.slice(0, 8), byte => byte.toString(16).padStart(2, '0')).join('');
-  const manifest = {
-    format: 'luoyin-pack', formatVersion: 1, songId, title: '存储自测', artist: '落音',
-    durationSec: 2, bpm: 120, firstBeatSec: 0, sampleRate: 44100, channels: 2,
-    generator: { name: 'luoyin-chartgen', version: '1.0.0', seed: '20261220' },
-    charts: {},
-  };
-  const approachMs = { easy: 1100, normal: 900, hard: 800 };
-  const charts = difficulties.map(difficulty => {
-    const entry = `chart_${difficulty}.json`;
-    manifest.charts[difficulty] = { entry, level: fixture.level, noteCount: fixture.notes.length };
-    const chart = { ...fixture, difficulty, approachMs: approachMs[difficulty] };
-    if (changeChart && difficulty === 'normal') {
-      const [first, ...rest] = fixture.notes;
-      chart.notes = [{ ...first, x: first.x + 100 }, ...rest];
-    }
-    return [entry, jsonBytes(chart)];
-  });
-  const files = [['manifest.json', jsonBytes(manifest)], ['audio.wav', wav], ...charts];
-  let offset = 0;
-  const entries = files.map(([name, data]) => {
-    const entry = { name, offset, length: data.byteLength };
-    offset += entry.length;
-    return entry;
-  });
-  const header = jsonBytes({ entries });
-  const buffer = new ArrayBuffer(16 + header.length + offset);
-  const bytes = new Uint8Array(buffer);
-  const view = new DataView(buffer);
-  bytes.set(encoder.encode('LUOYINPK'));
-  view.setUint32(8, 1, true);
-  view.setUint32(12, header.length, true);
-  bytes.set(header, 16);
-  files.forEach(([, data], i) => bytes.set(data, 16 + header.length + entries[i].offset));
-  return { buffer, songId, wavSize: wav.byteLength };
-}
+import { difficulties, makePack, removeDb } from './testdb.js';
 
 const steps = [];
 let stepName;
@@ -75,14 +11,6 @@ async function check(name, test) {
   stepName = name;
   if (!await test()) throw new Error('检查未通过');
   steps.push({ name, ok: true });
-}
-
-function removeDb(name) {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(name);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-  });
 }
 
 async function run() {
@@ -123,7 +51,7 @@ async function run() {
         await addScore(songId, key, { score: 1000, rating: 'C', fullCombo: false });
       }
       const previous = await getSong(songId);
-      const changed = await makePack(true);
+      const changed = await makePack({ changeChart: true });
       const result = await importPackBuffer(changed.buffer);
       const song = await getSong(songId);
       const best = await bestScores(songId);
@@ -146,6 +74,34 @@ async function run() {
     await check('删除后成绩为空', async () => {
       const best = await bestScores(songId);
       return difficulties.every(key => best[key] === null);
+    });
+    stepName = '生成第二首歌';
+    const second = await makePack({ title: '第二首', sample: 1 });
+    const ids = [songId, second.songId];
+    await check('批量删除前导入两首不同的歌并各存一条成绩', async () => {
+      await importPackBuffer(buffer);
+      await importPackBuffer(second.buffer);
+      for (const id of ids) {
+        await addScore(id, 'normal', { score: 2000, rating: 'B', fullCombo: false });
+        if ((await bestScores(id)).normal?.score !== 2000) return false;
+      }
+      return (await listSongs()).length === 2;
+    });
+    await check('deleteSongs([]) 保留两首歌', async () => {
+      await deleteSongs([]);
+      return (await listSongs()).length === 2;
+    });
+    await check('deleteSongs 删除两首歌', async () => {
+      await deleteSongs(ids);
+      return (await listSongs()).length === 0;
+    });
+    await check('批量删除后音频为空', async () => {
+      const audio = await Promise.all(ids.map(getAudio));
+      return audio.every(value => value === null);
+    });
+    await check('批量删除后成绩为空', async () => {
+      const scores = await Promise.all(ids.map(bestScores));
+      return scores.every(best => difficulties.every(key => best[key] === null));
     });
   } catch (error) {
     steps.push({ name: stepName, ok: false, error: error.message });
