@@ -1,11 +1,16 @@
 import * as db from '../js/store/db.js';
 import { importPackBuffer } from '../js/store/importer.js';
+import { defaultSettings } from '../js/store/settings.js';
 import { mount } from '../js/ui/list.js';
 import { makePack, removeDb } from './testdb.js';
 
 const app = document.getElementById('app');
 const find = selector => app.querySelector(selector);
 const rows = () => Array.from(app.querySelectorAll('button.song-row'));
+const visibleRows = () => rows().filter(row => !row.hidden);
+const tab = key => find(`.tabs button.tab[data-tab="${key}"]`);
+const tabCounts = () => Array.from(app.querySelectorAll('.tabs .tab-count'), node => node.textContent).join(',');
+const emptyTab = () => visibleRows().length === 0 && find('p.tab-empty')?.textContent === '这一栏还没有歌曲。';
 const message = () => find('dialog[open] .dialog-message').textContent;
 const count = () => find('h1.select-count').textContent;
 const empty = () => find('.guide')?.textContent === '还没有歌曲。点「导入歌曲包」，从"文件"里选择 .luoyin 文件。';
@@ -35,18 +40,21 @@ async function chooseFiles(...files) {
   await waitFor(() => find('dialog[open] button.primary')?.textContent === '好');
 }
 
-async function acceptImport() {
+async function acceptImport(expectedRows = 3) {
   const previous = find('.library');
   find('dialog[open] button.primary').click();
-  await waitFor(() => !previous.isConnected && rows().length === 3);
+  await waitFor(() => !previous.isConnected && rows().length === expectedRows);
 }
 
 async function run() {
   const dbName = 'luoyin-listtest-' + Date.now();
   const calls = [];
+  let saves = 0;
   let connection, current;
   const ctx = {
     db, importPackBuffer, updateBanner: document.createElement('div'),
+    settings: defaultSettings(),
+    save() { saves++; },
     showList() {
       current?.destroy();
       current = mount(app, ctx);
@@ -56,9 +64,9 @@ async function run() {
   };
   try {
     stepName = '生成歌曲包';
-    const a = await makePack({ title: '甲', sample: 1 });
-    const b = await makePack({ title: '乙', sample: 2 });
-    const c = await makePack({ title: '丙', sample: 3 });
+    const a = await makePack({ title: '甲', sample: 1, category: 'western' });
+    const b = await makePack({ title: '乙', sample: 2, category: 'jk' });
+    const c = await makePack({ title: '丙', sample: 3, category: 'jk' });
     const fileA = ['a.luoyin', a.buffer];
     const fileB = ['b.luoyin', b.buffer];
     const fileC = ['c.luoyin', c.buffer];
@@ -146,6 +154,62 @@ async function run() {
       find('dialog .danger').click();
       await waitFor(empty);
       return find('.manage').hidden && !page.classList.contains('selecting');
+    });
+    await check('没有歌曲时隐藏分栏条', () => find('.tabs').hidden);
+    await check('一次导入四首歌，全部显示并更新五栏数量', async () => {
+      const d = await makePack({ title: '丁', sample: 4 });
+      await chooseFiles(fileA, fileB, fileC, ['d.luoyin', d.buffer]);
+      await acceptImport(4);
+      return !find('.tabs').hidden && tabCounts() === '4,1,2,0,0' &&
+        tab('all').getAttribute('aria-pressed') === 'true' && visibleRows().length === 4;
+    });
+    await check('日韩只显示乙和丙，并保存当前分栏', () => {
+      const before = saves;
+      tab('jk').click();
+      const titles = visibleRows().map(row => row.querySelector('.song-name strong').textContent);
+      return titles.length === 2 && titles.includes('乙') && titles.includes('丙') &&
+        tab('jk').getAttribute('aria-pressed') === 'true' && tab('all').getAttribute('aria-pressed') === 'false' &&
+        ctx.settings.libraryTab === 'jk' && saves > before;
+    });
+    await check('华语和纯音乐均显示空栏提示', () => {
+      tab('chinese').click();
+      if (!emptyTab()) return false;
+      tab('instrumental').click();
+      return emptyTab();
+    });
+    await check('只全选日韩歌曲，切换到欧美时清空选择', () => {
+      tab('jk').click();
+      find('.manage').click();
+      find('.select-all').click();
+      if (count() !== '已选 2 首' || find('.select-all').textContent !== '取消全选') return false;
+      tab('western').click();
+      const visible = visibleRows();
+      return count() === '已选 0 首' && visible.length === 1 &&
+        visible[0].querySelector('.song-name strong').textContent === '甲' &&
+        rows().every(row => row.getAttribute('aria-pressed') === 'false');
+    });
+    await check('删除欧美歌曲后留在空栏，更新数量并退出管理', async () => {
+      find('.select-all').click();
+      find('.delete-selected').click();
+      find('dialog .danger').click();
+      await waitFor(() => rows().length === 3);
+      return tab('western').getAttribute('aria-pressed') === 'true' && emptyTab() &&
+        tabCounts() === '3,0,2,0,0' && !find('.library').classList.contains('selecting') && !find('.tabs').hidden;
+    });
+    await check('重新挂载列表后仍在欧美一栏', async () => {
+      ctx.showList();
+      await waitFor(() => rows().length === 3);
+      return tab('western').getAttribute('aria-pressed') === 'true' && emptyTab();
+    });
+    await check('从全部删除剩余三首，恢复引导文字并隐藏分栏和管理按钮', async () => {
+      tab('all').click();
+      find('.manage').click();
+      find('.select-all').click();
+      if (count() !== '已选 3 首') return false;
+      find('.delete-selected').click();
+      find('dialog .danger').click();
+      await waitFor(empty);
+      return find('.tabs').hidden && find('.manage').hidden;
     });
   } catch (error) {
     steps.push({ name: stepName, ok: false, error: error.message });

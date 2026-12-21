@@ -1,5 +1,7 @@
 const KEY = 'luoyin.settings';
 
+export const libraryTabs = ['all', 'western', 'jk', 'chinese', 'instrumental'];
+
 export function defaultSettings() {
   return {
     v: 1,
@@ -12,6 +14,7 @@ export function defaultSettings() {
     hitSound: null,
     showEarlyLate: true,
     missShield: 0,
+    libraryTab: 'all',
   };
 }
 
@@ -52,6 +55,7 @@ export function loadSettings(storage) {
   if (Number.isFinite(saved.missShield)) {
     settings.missShield = clampStep(Math.round(saved.missShield), 0, 0, 999);
   }
+  if (libraryTabs.includes(saved.libraryTab)) settings.libraryTab = saved.libraryTab;
   return settings;
 }
 
