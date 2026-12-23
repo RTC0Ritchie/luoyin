@@ -1,7 +1,7 @@
 import { button, difficulties, el, group, songTiming } from './dom.js';
 import {
   difficultyName, importErrorText, importSummary, isQuotaExceededError,
-  libraryTabs, songTab, tabCounts, tabName,
+  songTab, tabCounts, tabList, tabName,
 } from './format.js';
 import { showDialog } from './dialog.js';
 
@@ -134,28 +134,35 @@ export function mount(container, ctx) {
   const header = el('header', 'library-header');
   header.append(title, actions);
   const tabs = group('tabs');
-  for (const key of libraryTabs) {
-    const tab = button(tabName(key), () => selectTab(key), 'tab');
-    tab.dataset.tab = key;
-    tab.append(el('span', 'tab-count', '0'));
-    tabs.append(tab);
-  }
   manage.hidden = tabs.hidden = true;
   const list = group('song-list');
   const rows = list.getElementsByClassName('song-row');
   const tabEmpty = el('p', 'tab-empty', '这一栏还没有歌曲。');
+  let currentTab = 'all';
   let visibleRows = [];
   page.append(ctx.updateBanner, header, tabs, list, input);
   container.append(page);
 
+  function rebuildTabs(songs) {
+    const keys = tabList(songs);
+    const counts = tabCounts(songs);
+    currentTab = keys.includes(ctx.settings.libraryTab) ? ctx.settings.libraryTab : 'all';
+    tabs.replaceChildren();
+    for (const key of keys) {
+      const tab = button(tabName(key), () => selectTab(key), 'tab');
+      tab.dataset.tab = key;
+      tab.append(el('span', 'tab-count', counts[key]));
+      tabs.append(tab);
+    }
+  }
+
   function updateTab() {
-    const key = ctx.settings.libraryTab;
     for (const tab of tabs.children) {
-      tab.setAttribute('aria-pressed', String(tab.dataset.tab === key));
+      tab.setAttribute('aria-pressed', String(tab.dataset.tab === currentTab));
     }
     visibleRows = [];
     for (const row of rows) {
-      row.hidden = key !== 'all' && row.dataset.tab !== key;
+      row.hidden = currentTab !== 'all' && row.dataset.tab !== currentTab;
       if (!row.hidden) visibleRows.push(row);
     }
     if (rows.length && !visibleRows.length) list.append(tabEmpty);
@@ -163,7 +170,8 @@ export function mount(container, ctx) {
   }
 
   function selectTab(key) {
-    const changed = ctx.settings.libraryTab !== key;
+    const changed = currentTab !== key;
+    currentTab = key;
     ctx.settings.libraryTab = key;
     ctx.save();
     updateTab();
@@ -262,10 +270,7 @@ export function mount(container, ctx) {
     }
     const songs = await ctx.db.listSongs();
     if (!page.isConnected) return;
-    const counts = tabCounts(songs);
-    for (const tab of tabs.children) {
-      tab.querySelector('.tab-count').textContent = counts[tab.dataset.tab];
-    }
+    rebuildTabs(songs);
     if (!songs.length) {
       if (!list.childElementCount) list.append(emptyList());
       updateTab();

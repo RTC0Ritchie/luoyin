@@ -3,21 +3,34 @@ import { libraryTabs } from '../store/settings.js';
 export { libraryTabs };
 
 export function tabName(key) {
+  if (!libraryTabs.includes(key)) return key;
   return { all: '全部', western: '欧美', jk: '日韩', chinese: '华语', instrumental: '纯音乐' }[key];
 }
 
 export function songTab(manifest) {
   const { category } = manifest;
-  return libraryTabs.includes(category, 1) ? category : null;
+  if (typeof category !== 'string') return null;
+  const key = category.trim();
+  return key.length >= 1 && key.length <= 20 && key !== 'all' ? key : null;
+}
+
+export function tabList(songs) {
+  const custom = new Set();
+  for (const { manifest } of songs) {
+    const key = songTab(manifest);
+    if (key && !libraryTabs.includes(key)) custom.add(key);
+  }
+  return libraryTabs.concat([...custom].sort());
 }
 
 export function tabCounts(songs) {
-  const counts = { all: songs.length, western: 0, jk: 0, chinese: 0, instrumental: 0 };
+  const counts = new Map(libraryTabs.map(key => [key, 0]));
+  counts.set('all', songs.length);
   for (const { manifest } of songs) {
     const key = songTab(manifest);
-    if (key) counts[key]++;
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return counts;
+  return Object.fromEntries(counts);
 }
 
 export function formatDuration(sec) {

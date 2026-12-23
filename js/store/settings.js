@@ -55,7 +55,10 @@ export function loadSettings(storage) {
   if (Number.isFinite(saved.missShield)) {
     settings.missShield = clampStep(Math.round(saved.missShield), 0, 0, 999);
   }
-  if (libraryTabs.includes(saved.libraryTab)) settings.libraryTab = saved.libraryTab;
+  const { libraryTab } = saved;
+  if (typeof libraryTab === 'string' && libraryTab.length >= 1 && libraryTab.length <= 20) {
+    settings.libraryTab = libraryTab;
+  }
   return settings;
 }
 
