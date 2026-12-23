@@ -126,7 +126,7 @@ class CommandTests(unittest.TestCase):
     def test_category(self):
         self.assertNotIn("category", self.original)
         self.assertIsNone(self.defaults["category"])
-        for category, expected in (("跳舞的线", "跳舞的线"), ("  jk  ", "jk")):
+        for category, expected in (("自定义栏", "自定义栏"), ("  jk  ", "jk")):
             with self.subTest(category=category):
                 manifest, report = self.generate("--category", category)
                 self.assertEqual(manifest["category"], expected)
