@@ -149,10 +149,17 @@ h1 { font-size: 34px; line-height: 1.25; }
   display: flex;
   flex: none;
   flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
   gap: 12px;
   margin-top: 18px;
 }
+.tabs::-webkit-scrollbar { display: none; }
 .tab {
+  flex: none;
   height: 44px;
   min-height: 44px;
   padding: 0 18px;

@@ -1,5 +1,6 @@
 """在十六分格点上选头、分配长音符、按乐段分组。"""
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 from . import PARAMETERS, SAMPLE_RATE
@@ -51,6 +52,7 @@ def _pick_heads(grid, period, duration, difficulty):
     params = PARAMETERS[difficulty]
     step = next((s for s in (1, 2, 4) if period * s / 4 >= params.min_step_ms / 1000), 8)
     selected = set()
+    times = []
     for bar, intensity in enumerate(grid.intensity):
         if intensity < 0:
             continue
@@ -71,6 +73,12 @@ def _pick_heads(grid, period, duration, difficulty):
             if (params.max_sixteenth_run is not None
                     and _run_length(s, selected, 1) > params.max_sixteenth_run):
                 continue
+            # 小节内按显著度选取，前后两侧都可能已有音符，且间隔限制跨小节。
+            i = bisect_left(times, t)
+            if ((i > 0 and t - times[i - 1] < 0.120 - 1e-9)
+                    or (i < len(times) and times[i] - t < 0.120 - 1e-9)):
+                continue
+            times.insert(i, t)
             selected.add(s)
             quota -= 1
             if not quota:

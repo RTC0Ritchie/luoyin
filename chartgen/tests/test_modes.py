@@ -9,7 +9,7 @@ import numpy as np
 import soundfile as sf
 
 from chartgen import SAMPLE_RATE
-from chartgen.beats import _half_beat, track_beats
+from chartgen.beats import _clean_tracked_beats, _half_beat, track_beats
 from chartgen.pack import read_pack
 
 
@@ -73,6 +73,33 @@ class BeatModeTests(unittest.TestCase):
         errors = np.min(abs(times[:, None] - beats), axis=1)
         self.assertGreaterEqual(np.mean(errors <= 0.015), 0.80)
 
+    def test_tracked_tempo_prior(self):
+        rng = np.random.default_rng(20261220)
+        t = np.arange(round(0.005 * SAMPLE_RATE)) / SAMPLE_RATE
+        pulse = rng.uniform(-1, 1, len(t)) * np.exp(-t / 0.001)
+        mono = np.zeros(60 * SAMPLE_RATE, dtype=np.float32)
+        for i, beat in enumerate(np.arange(0.2, 60, 30 / 90)):
+            start = round(beat * SAMPLE_RATE)
+            mono[start:start + len(pulse)] = pulse * (0.4 if i % 2 else 1)
+
+        # 低幅度时全局估计为 90；较响时全局估计为倍速，按规格用缩放校正。
+        for gain, scale in ((0.0001, 1), (0.85, 0.5)):
+            with self.subTest(gain=gain, tempo_scale=scale):
+                rhythm = track_beats(mono * gain, beat_mode="tracked", tempo_scale=scale)
+                self.assertAlmostEqual(rhythm.bpm, 90, delta=3)
+                self.assertAlmostEqual(np.median(np.diff(rhythm.beats)), 0.6667, delta=0.02)
+
+    def test_clean_tracked_beats(self):
+        beats = [1.0, 1.5, 1.55, 2.0, 3.5, 4.0]
+        np.testing.assert_array_equal(_clean_tracked_beats(beats, 0.5, 5),
+                                      [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0])
+        # 裁剪前先按时间排序、补拍，保留零点但排除右端点。
+        np.testing.assert_array_equal(_clean_tracked_beats([1.5, -0.5, 0.5], 0.5, 1.5),
+                                      [0.0, 0.5, 1.0])
+        # 0.5 与上一个保留的拍比较；2.5 拍的间隔按 round 分为两份。
+        np.testing.assert_array_equal(_clean_tracked_beats([0, 0.25, 0.5, 1.75], 0.5, 2),
+                                      [0, 0.5, 1.125, 1.75])
+
 
 class CommandTests(unittest.TestCase):
     @classmethod
@@ -97,12 +124,20 @@ class CommandTests(unittest.TestCase):
         return read_pack(cls.out)["manifest"], json.loads(cls.report.read_text(encoding="utf-8"))
 
     def test_category(self):
-        manifest, report = self.generate("--category", "jk")
-        self.assertEqual(manifest["category"], "jk")
         self.assertNotIn("category", self.original)
-        self.assertEqual(manifest["songId"], self.original["songId"])
-        self.assertEqual(report["category"], "jk")
         self.assertIsNone(self.defaults["category"])
+        for category, expected in (("跳舞的线", "跳舞的线"), ("  jk  ", "jk")):
+            with self.subTest(category=category):
+                manifest, report = self.generate("--category", category)
+                self.assertEqual(manifest["category"], expected)
+                self.assertEqual(manifest["songId"], self.original["songId"])
+                self.assertEqual(report["category"], expected)
+
+    def test_tracked_tempo_scale(self):
+        manifest, report = self.generate("--beat-mode", "tracked", "--tempo-scale", "2")
+        self.assertEqual(report["beatMode"], "tracked")
+        self.assertEqual(report["tempoScale"], 2)
+        self.assertAlmostEqual(manifest["bpm"], 240, delta=3)
 
     def test_beat_shift(self):
         manifest, report = self.generate("--beat-shift", "0.5")
@@ -118,7 +153,7 @@ class CommandTests(unittest.TestCase):
     def test_invalid_options(self):
         for options in (("--beat-shift", "1"), ("--beat-shift", "-1"),
                         ("--beat-mode", "tracked", "--beat-shift", "0.5"),
-                        ("--beat-mode", "tracked", "--tempo-scale", "2")):
+                        ("--category", "all"), ("--category", ""), ("--category", "名" * 21)):
             with self.subTest(options=options):
                 result = subprocess.run([*self.command, *options], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)

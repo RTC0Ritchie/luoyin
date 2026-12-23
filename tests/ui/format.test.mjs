@@ -3,27 +3,63 @@ import assert from 'node:assert/strict';
 import { parsePack } from '../../app/js/core/pack.js';
 import {
   deviationText, difficultyName, formatBpm, formatDuration, formatScore, importErrorText, importSummary,
-  libraryTabs, songTab, tabCounts, tabName,
+  libraryTabs, songTab, tabCounts, tabList, tabName,
 } from '../../app/js/ui/format.js';
 
 test('歌曲分栏的顺序和中文名称', () => {
   assert.deepEqual(libraryTabs, ['all', 'western', 'jk', 'chinese', 'instrumental']);
+  assert.deepEqual(tabList([]), libraryTabs);
   assert.deepEqual(libraryTabs.map(tabName), ['全部', '欧美', '日韩', '华语', '纯音乐']);
+  assert.equal(tabName('自定义'), '自定义');
 });
 
-test('歌曲只接受四种分类，缺失或无效时不分栏', () => {
+test('歌曲分类去掉首尾空白，接受内置和自定义名称，缺失或无效时不分栏', () => {
   assert.equal(songTab({ category: 'jk' }), 'jk');
+  assert.equal(songTab({ category: ' jk ' }), 'jk');
+  assert.equal(songTab({ category: 'rock' }), 'rock');
+  assert.equal(songTab({ category: '自定义' }), '自定义');
+  assert.equal(songTab({ category: ' 甲 ' }), '甲');
+  assert.equal(songTab({ category: ' ' + '甲'.repeat(20) + ' ' }), '甲'.repeat(20));
   assert.equal(songTab({}), null);
-  assert.equal(songTab({ category: 'rock' }), null);
-  assert.equal(songTab({ category: 'all' }), null);
+  for (const category of ['', '   ', 'all', ' all ', 5, '甲'.repeat(21)]) {
+    assert.equal(songTab({ category }), null);
+  }
 });
 
 test('分栏计数把未分类和分类无效的歌曲只计入全部', () => {
   const songs = [
     { category: 'western' }, { category: 'jk' }, { category: 'jk' },
-    {}, { category: 'rock' }, { category: 'instrumental' },
+    {}, { category: 'rock' }, { category: 'instrumental' }, { category: ' all ' },
   ].map(manifest => ({ manifest }));
-  assert.deepEqual(tabCounts(songs), { all: 6, western: 1, jk: 2, chinese: 0, instrumental: 1 });
+  assert.deepEqual(tabCounts(songs), { all: 7, western: 1, jk: 2, chinese: 0, instrumental: 1, rock: 1 });
+});
+
+test('自定义分栏去重后按默认字符串顺序排在内置分栏之后，逐栏计数', () => {
+  const songs = [
+    { category: 'jk' }, { category: '乙类' }, {},
+    { category: '甲类' }, { category: '乙类' }, { category: 'constructor' },
+  ].map(manifest => ({ manifest }));
+  assert.deepEqual(tabList(songs), [
+    'all', 'western', 'jk', 'chinese', 'instrumental', 'constructor', '乙类', '甲类',
+  ]);
+  const counts = tabCounts(songs);
+  assert.deepEqual(counts, {
+    all: 6, western: 0, jk: 1, chinese: 0, instrumental: 0, constructor: 1, 乙类: 2, 甲类: 1,
+  });
+  assert.ok(Object.hasOwn(counts, 'constructor'));
+  assert.equal(counts.constructor, 1);
+});
+
+test('与对象原型属性同名的分栏原样显示且独立计数', () => {
+  const keys = ['__proto__', 'constructor', 'toString'];
+  const songs = [...keys, ' __proto__ '].map(category => ({ manifest: { category } }));
+  assert.deepEqual(tabList(songs), [...libraryTabs, ...keys]);
+  const counts = tabCounts(songs);
+  for (const key of keys) {
+    assert.equal(tabName(key), key);
+    assert.ok(Object.hasOwn(counts, key));
+    assert.equal(counts[key], key === '__proto__' ? 2 : 1);
+  }
 });
 
 test('时长先四舍五入到秒再进位，秒数补足两位', () => {

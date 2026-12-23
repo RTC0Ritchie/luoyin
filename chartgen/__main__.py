@@ -13,7 +13,7 @@ from . import APPROACH_MS, DIFFICULTIES, SAMPLE_RATE
 from .beats import BEAT_MODES, TEMPO_SCALES, build_grid, track_beats, validate_beat_options
 from .decode import decode
 from .layout import layout
-from .pack import CATEGORIES, json_bytes, make_manifest, write_pack
+from .pack import json_bytes, make_manifest, normalize_category, write_pack
 from .sections import bar_features, section_bounds, section_length, section_phase
 from .select import select_notes
 from .sync import make_sync
@@ -125,7 +125,7 @@ def generate(source, title, artist, out, seed="20261220", debug_dir=None, *,
     write_pack(out, manifest, audio_bytes, charts)
     if debug_dir is not None:
         details = {
-            "category": category,
+            "category": manifest.get("category"),
             "tempoScale": tempo_scale,
             "audio": audio,
             "audioBytes": len(audio_bytes),
@@ -156,12 +156,14 @@ def main():
     parser.add_argument("--section-start", type=float, metavar="秒")
     parser.add_argument("--audio", choices=("mp3", "wav"), default="mp3")
     parser.add_argument("--audio-quality", type=int, choices=range(10), default=4, metavar="N")
-    parser.add_argument("--category", choices=CATEGORIES)
+    parser.add_argument("--category", metavar="分类")
     parser.add_argument("--tempo-scale", type=float, choices=TEMPO_SCALES, default=1)
     parser.add_argument("--beat-shift", type=float, metavar="拍数")
     parser.add_argument("--beat-mode", choices=BEAT_MODES, default="grid")
     args = parser.parse_args()
     try:
+        if args.category is not None:
+            args.category = normalize_category(args.category)
         validate_beat_options(args.tempo_scale, args.beat_shift, args.beat_mode)
     except ValueError as exc:
         parser.error(str(exc))

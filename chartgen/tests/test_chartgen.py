@@ -16,7 +16,7 @@ from chartgen import DIFFICULTIES, SAMPLE_RATE
 from chartgen.__main__ import generate
 from chartgen.beats import build_grid, track_beats
 from chartgen.decode import decode
-from chartgen.pack import read_pack
+from chartgen.pack import make_manifest, read_pack
 from chartgen.sections import section_bounds
 from chartgen.sync import make_sync
 from chartgen.validate import validate_chart
@@ -260,6 +260,14 @@ class GenerationTests(unittest.TestCase):
         info = sf.info(BytesIO(packet["audio"]))
         self.assertEqual((info.format, info.subtype, info.samplerate, info.channels),
                          ("WAV", "PCM_16", 44100, 2))
+
+    def test_manifest_category(self):
+        args = (self.wav, "测试曲", "合成", 60, 120, 0.5, "20261220", self.wav_packet["charts"])
+        name = "名" * 20
+        self.assertEqual(make_manifest(*args, category=f"  {name}  ")["category"], name)
+        for category in ("  ", " all ", "名" * 21, 1):
+            with self.subTest(category=category), self.assertRaisesRegex(ValueError, "--category"):
+                make_manifest(*args, category=category)
 
     def test_visible_notes_do_not_overlap(self):
         for d in DIFFICULTIES:

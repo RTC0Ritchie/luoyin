@@ -10,7 +10,15 @@ from . import DIFFICULTIES, SAMPLE_RATE
 _PREFIX = struct.Struct("<8sII")
 _MAGIC = b"LUOYINPK"
 _CHART_NAMES = tuple(f"chart_{d}.json" for d in DIFFICULTIES)
-CATEGORIES = ("western", "jk", "chinese", "instrumental")
+
+
+def normalize_category(category):
+    if not isinstance(category, str):
+        raise ValueError("--category 必须为字符串")
+    category = category.strip()
+    if not 1 <= len(category) <= 20 or category == "all":
+        raise ValueError("--category 去掉首尾空白后须为 1 到 20 个字符，且不能为 all")
+    return category
 
 
 def _audio_name(manifest):
@@ -54,9 +62,7 @@ def make_manifest(audio, title, artist, duration, bpm, first_beat, seed, charts,
         },
     }
     if category is not None:
-        if category not in CATEGORIES:
-            raise ValueError("--category 必须为 western、jk、chinese 或 instrumental")
-        manifest["category"] = category
+        manifest["category"] = normalize_category(category)
     return manifest
 
 

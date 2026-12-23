@@ -102,11 +102,12 @@ def _hold(pos, seconds, centers, rng):
                     return path
                 continue
             bounded = [[min(1130, max(70, x)), min(790, max(160, y))] for x, y in path]
-            if min(map(math.dist, bounded, bounded[1:])) >= 20 and _clear(bounded, centers):
+            lengths = list(map(math.dist, bounded, bounded[1:]))
+            if min(lengths) >= 20 and 100 <= sum(lengths) <= 1600 and _clear(bounded, centers):
                 overflow = sum(abs(x - bx) + abs(y - by) for (x, y), (bx, by) in zip(path, bounded))
                 clipped.append((overflow, bounded))
     if not clipped:
-        raise ValueError("找不到既合法又与已有圈心错开的长按轨迹")
+        return None
     return min(clipped, key=lambda item: item[0])[1]
 
 
@@ -161,8 +162,11 @@ def layout(heads, difficulty, seed):
                 if path is None:
                     note["type"] = "hold"
                     path = _hold(pos, round(h.end - h.t, 3), centers, rng)
-                note.update(end=h.end, ticks=h.ticks, path=path)
-                points = list(_samples(path))
-            visible.append((round((h.end or h.t) * 1000) + 150, pos, points))
+                if path is None:
+                    note["type"] = "tap"
+                else:
+                    note.update(end=h.end, ticks=h.ticks, path=path)
+                    points = list(_samples(path))
+            visible.append((round(note.get("end", note["t"]) * 1000) + 150, pos, points))
             notes.append(note)
     return notes

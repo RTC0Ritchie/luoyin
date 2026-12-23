@@ -5,7 +5,7 @@ import math
 
 import librosa
 import numpy as np
-from scipy import signal
+from scipy import signal, stats
 
 from . import SAMPLE_RATE
 
@@ -50,8 +50,8 @@ def validate_beat_options(tempo_scale, beat_shift, beat_mode):
         raise ValueError("--beat-shift 必须大于 -1 且小于 1")
     if beat_mode not in BEAT_MODES:
         raise ValueError("--beat-mode 必须为 grid 或 tracked")
-    if beat_mode == "tracked" and (tempo_scale != 1 or beat_shift is not None):
-        raise ValueError("--beat-mode tracked 不能与非 1 的 --tempo-scale 或 --beat-shift 同时使用")
+    if beat_mode == "tracked" and beat_shift is not None:
+        raise ValueError("--beat-mode tracked 不能与 --beat-shift 同时使用")
 
 
 def mean_energy(mono, start, end):
@@ -215,10 +215,29 @@ def _local_offsets(beats, fine):
     return reliable, (peaks[reliable] - 60) / 1000
 
 
-def _tracked_beats(onset, fine, duration):
-    # T1、T2：逐帧速度和粗拍点。
+def _clean_tracked_beats(beats, period, duration):
+    """T5：按全局拍长去重、等分过长的间隔，最后裁剪到歌曲范围。"""
+    kept = []
+    for t in sorted(beats):
+        if not kept or t - kept[-1] >= 0.6 * period:
+            kept.append(t)
+
+    filled = kept[:1]
+    for start, end in zip(kept, kept[1:]):
+        gap = end - start
+        if gap >= 1.6 * period:
+            count = round(gap / period)
+            filled.extend(start + gap * i / count for i in range(1, count))
+        filled.append(end)
+    times = np.asarray(filled)
+    return times[(times >= 0) & (times < duration)]
+
+
+def _tracked_beats(onset, fine, duration, global_bpm):
+    # T1、T2：用缩放后的全局速度约束逐帧速度，再找粗拍点。
+    prior = stats.uniform(global_bpm / 1.3, global_bpm * 1.3 - global_bpm / 1.3)
     tempo = librosa.feature.tempo(onset_envelope=onset, sr=SAMPLE_RATE, hop_length=HOP,
-                                  aggregate=None, std_bpm=1.0, ac_size=8.0)
+                                  aggregate=None, ac_size=8.0, prior=prior)
     tempo = signal.medfilt(tempo, kernel_size=2 * (2 * SAMPLE_RATE // HOP) + 1)
     _, frames = librosa.beat.beat_track(onset_envelope=onset, sr=SAMPLE_RATE, hop_length=HOP,
                                         bpm=tempo, tightness=100, trim=False)
@@ -246,13 +265,7 @@ def _tracked_beats(onset, fine, duration):
         if 0 < peak < 40 and window[peak] >= np.percentile(curve[max(0, k - 4000):k + 4000], 97):
             beats[i] = (k - 20 + peak) / 1000
 
-    # T5：相邻间距以最后保留的拍为准，完成去重后再裁剪。
-    kept = []
-    for t in np.sort(beats):
-        if not kept or t - kept[-1] >= 0.2:
-            kept.append(t)
-    beats = np.asarray(kept)
-    return beats[(beats >= 0) & (beats < duration)], reliable_count
+    return _clean_tracked_beats(beats, 60 / global_bpm, duration), reliable_count
 
 
 def _downbeat(beats, low):
@@ -269,13 +282,14 @@ def track_beats(mono, *, tempo_scale=1, beat_shift=None, beat_mode="grid") -> Rh
     if not onset.any():
         raise ValueError("音频中没有检测到起音")
     fine, low = _fine_onsets(mono)
+    global_bpm = _tempo(onset) * tempo_scale
     if beat_mode == "tracked":
-        beats, reliable = _tracked_beats(onset, fine, duration)
+        beats, reliable = _tracked_beats(onset, fine, duration, global_bpm)
         bpm = float(60 / np.median(np.diff(beats)))
         return Rhythm(bpm, float(beats[0]), beats, "tracked", _downbeat(beats, low),
                       onset, fine, reliable, len(beats), None, None)
 
-    period = 60 / (_tempo(onset) * tempo_scale)
+    period = 60 / global_bpm
     phase, ratio, applied_shift = _phase(onset, fine, duration, period, beat_shift)
     centers, shifts, total = _measure_windows(fine, duration, phase, period)
     phase, period, residuals = _correct_grid(phase, period, centers, shifts)

@@ -58,7 +58,10 @@ test('只替换缺失或错误的字段，保留同组的有效字段', () => {
 test('歌曲列表记住分栏，缺省或无效时回到全部', () => {
   const storage = storageWith(null);
   assert.equal(defaultSettings().libraryTab, 'all');
-  for (const [libraryTab, expected] of [['jk', 'jk'], ['rock', 'all'], [2, 'all']]) {
+  for (const [libraryTab, expected] of [
+    ['jk', 'jk'], ['rock', 'rock'], ['自定义', '自定义'], ['甲', '甲'], ['甲'.repeat(20), '甲'.repeat(20)],
+    ['', 'all'], ['甲'.repeat(21), 'all'], [2, 'all'],
+  ]) {
     saveSettings(storage, { ...defaultSettings(), libraryTab });
     assert.equal(loadSettings(storage).libraryTab, expected);
   }

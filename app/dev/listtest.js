@@ -9,6 +9,7 @@ const find = selector => app.querySelector(selector);
 const rows = () => Array.from(app.querySelectorAll('button.song-row'));
 const visibleRows = () => rows().filter(row => !row.hidden);
 const tab = key => find(`.tabs button.tab[data-tab="${key}"]`);
+const tabNames = () => Array.from(app.querySelectorAll('.tabs button.tab'), node => node.firstChild.textContent).join(',');
 const tabCounts = () => Array.from(app.querySelectorAll('.tabs .tab-count'), node => node.textContent).join(',');
 const emptyTab = () => visibleRows().length === 0 && find('p.tab-empty')?.textContent === '这一栏还没有歌曲。';
 const message = () => find('dialog[open] .dialog-message').textContent;
@@ -210,6 +211,47 @@ async function run() {
       find('dialog .danger').click();
       await waitFor(empty);
       return find('.tabs').hidden && find('.manage').hidden;
+    });
+    const builtInNames = '全部,欧美,日韩,华语,纯音乐';
+    await check('导入三首歌，自定义栏排在五个内置分栏后，数量正确', async () => {
+      const first = await makePack({ title: '甲', sample: 1, category: 'jk' });
+      const second = await makePack({ title: '乙', sample: 2, category: '自定义栏' });
+      const third = await makePack({ title: '丙', sample: 3, category: '自定义栏' });
+      await chooseFiles(['a.luoyin', first.buffer], ['b.luoyin', second.buffer], ['c.luoyin', third.buffer]);
+      await acceptImport();
+      return !find('.tabs').hidden && tabNames() === builtInNames + ',自定义栏' && tabCounts() === '3,0,1,0,0,2';
+    });
+    await check('自定义栏只显示乙和丙，并保存当前分栏', () => {
+      const before = saves;
+      tab('自定义栏').click();
+      const titles = visibleRows().map(row => row.querySelector('.song-name strong').textContent);
+      return titles.length === 2 && titles.includes('乙') && titles.includes('丙') &&
+        tab('自定义栏').getAttribute('aria-pressed') === 'true' &&
+        ctx.settings.libraryTab === '自定义栏' && saves > before;
+    });
+    await check('删空自定义栏后只剩内置分栏，显示全部且不改写设置', async () => {
+      const before = saves;
+      find('.manage').click();
+      find('.select-all').click();
+      find('.delete-selected').click();
+      find('dialog .danger').click();
+      await waitFor(() => rows().length === 1);
+      const visible = visibleRows();
+      return !find('.tabs').hidden && tabNames() === builtInNames && !tab('自定义栏') &&
+        tab('all').getAttribute('aria-pressed') === 'true' && visible.length === 1 &&
+        visible[0].querySelector('.song-name strong').textContent === '甲' &&
+        ctx.settings.libraryTab === '自定义栏' && saves === before;
+    });
+    await check('点击全部并删除最后一首歌，恢复引导文字并隐藏分栏', async () => {
+      const before = saves;
+      tab('all').click();
+      if (ctx.settings.libraryTab !== 'all' || saves === before) return false;
+      find('.manage').click();
+      find('.select-all').click();
+      find('.delete-selected').click();
+      find('dialog .danger').click();
+      await waitFor(empty);
+      return find('.tabs').hidden;
     });
   } catch (error) {
     steps.push({ name: stepName, ok: false, error: error.message });
